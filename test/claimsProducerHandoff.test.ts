@@ -42,9 +42,11 @@ import {
   TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
   TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
   fetchVerifiedClaimsArtifact,
+  fetchVerifiedClaimsArtifactViaTestHarness,
   parseProducerRunId,
   parseWorkflowRunPath,
   publishVerifiedProducerArtifact,
+  publishVerifiedProducerArtifactViaTestHarness,
   readZipEntry,
   type ClaimsProducerExpectations,
   type ClaimsProducerHandoffResult,
@@ -382,10 +384,10 @@ describe("P125-01: caller-controlled trust inputs are enforced by the consumer",
       return new Response(null, { status: 500 });
     }) as unknown as typeof fetch;
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({
+      fetchVerifiedClaimsArtifactViaTestHarness({
         token: "t",
         expectations: expectations({ producerRepo: "attacker/other-repo" }),
-        fetchImpl,
+        testHarness: { fetchImpl: fetchImpl, forTestHarnessUseOnly: true },
       }),
       (e: ClaimsProducerHandoffError) => e.message.includes("not the trusted producer repository") && e.message.includes("P125-01"),
     );
@@ -399,10 +401,10 @@ describe("P125-01: caller-controlled trust inputs are enforced by the consumer",
       return new Response(null, { status: 500 });
     }) as unknown as typeof fetch;
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({
+      fetchVerifiedClaimsArtifactViaTestHarness({
         token: "t",
         expectations: expectations({ producerWorkflowName: "attacker-workflow" }),
-        fetchImpl,
+        testHarness: { fetchImpl: fetchImpl, forTestHarnessUseOnly: true },
       }),
       (e: ClaimsProducerHandoffError) => e.message.includes("does not match the consumer's pinned producer workflow"),
     );
@@ -415,7 +417,7 @@ describe("I-06: valid handoff (happy path, API-faithful fixtures)", () => {
     const artifactText = validArtifactText();
     const zip = buildZip([{ name: CLAIMS_PRODUCER_ARTIFACT_NAME, data: Buffer.from(artifactText, "utf8") }]);
     const { fetchImpl, requests } = mockGithub({ zip, redirect: true });
-    const result = await fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl });
+    const result = await fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } });
     assert.equal(result.artifactId, 9001);
     assert.equal(result.runHeadSha, COMMIT);
     assert.equal(result.artifactName, CLAIMS_PRODUCER_ARTIFACT_NAME);
@@ -461,7 +463,7 @@ describe("I-06: valid handoff (happy path, API-faithful fixtures)", () => {
 
   test("the `@main` shorthand ref representation is also accepted (exact forms only)", async () => {
     const { fetchImpl, requests } = mockGithub({ run: trustedRunRecord({ path: `${WORKFLOW_PATH}@main` }) });
-    const result = await fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl });
+    const result = await fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } });
     assert.equal(result.trustedProducer.workflowRef, "main");
     assert.ok(requests.some((r) => r.path.endsWith("/zip")), "the full handoff completed");
   });
@@ -471,7 +473,7 @@ describe("P125-01: trust-boundary rejections — every case through the REAL han
   test("successful run from a feature branch → reject (GitHub head_branch is authoritative)", async () => {
     const { fetchImpl, requests } = mockGithub({ run: trustedRunRecord({ head_branch: "feature/untrusted-branch" }) });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("UNTRUSTED BRANCH") && e.message.includes("feature/untrusted-branch"),
     );
     assertNoZipDownload(requests, "feature branch");
@@ -482,7 +484,7 @@ describe("P125-01: trust-boundary rejections — every case through the REAL han
       run: trustedRunRecord({ head_repository: { full_name: "someone-else/graveyield-protocol-fork" } }),
     });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("FORK/UNTRUSTED CONTEXT") && e.message.includes("someone-else/graveyield-protocol-fork"),
     );
     assertNoZipDownload(requests, "fork origin");
@@ -491,7 +493,7 @@ describe("P125-01: trust-boundary rejections — every case through the REAL han
   test("successful run from another repository → reject (run repository mismatch)", async () => {
     const { fetchImpl, requests } = mockGithub({ run: trustedRunRecord({ repository: { full_name: "attacker/other-repo" } }) });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("not the trusted producer repository") && e.message.includes("attacker/other-repo"),
     );
     assertNoZipDownload(requests, "wrong run repository");
@@ -500,7 +502,7 @@ describe("P125-01: trust-boundary rejections — every case through the REAL han
   test("missing run repository identity → reject fail-closed", async () => {
     const { fetchImpl, requests } = mockGithub({ run: trustedRunRecord({ repository: null }) });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("missing its repository identity") && e.message.includes("fail closed"),
     );
     assertNoZipDownload(requests, "missing run repository");
@@ -509,7 +511,7 @@ describe("P125-01: trust-boundary rejections — every case through the REAL han
   test("missing head repository metadata → reject fail-closed", async () => {
     const { fetchImpl, requests } = mockGithub({ run: trustedRunRecord({ head_repository: null }) });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("missing its head repository identity") && e.message.includes("fail closed"),
     );
     assertNoZipDownload(requests, "missing head repository");
@@ -518,7 +520,7 @@ describe("P125-01: trust-boundary rejections — every case through the REAL han
   test("missing branch/ref metadata (no head_branch) → reject fail-closed", async () => {
     const { fetchImpl, requests } = mockGithub({ run: trustedRunRecord({ head_branch: undefined }) });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("missing its head_branch") && e.message.includes("fail closed"),
     );
     assertNoZipDownload(requests, "missing head_branch");
@@ -531,7 +533,7 @@ describe("P125-01: trust-boundary rejections — every case through the REAL han
       run: trustedRunRecord({ path: `.github/workflows/claims-snapshot-lookalike.yml@refs/heads/main` }),
     });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("WRONG WORKFLOW IDENTITY") && e.message.includes("claims-snapshot-lookalike.yml"),
     );
     assertNoZipDownload(requests, "wrong workflow file path");
@@ -542,7 +544,7 @@ describe("P125-01: trust-boundary rejections — every case through the REAL han
       run: trustedRunRecord({ path: `${WORKFLOW_PATH}@refs/heads/feature/untrusted`, head_branch: "feature/untrusted" }),
     });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("UNTRUSTED WORKFLOW REF") && e.message.includes("refs/heads/feature/untrusted"),
     );
     assertNoZipDownload(requests, "untrusted path ref");
@@ -553,7 +555,7 @@ describe("P125-01: trust-boundary rejections — every case through the REAL han
     // decision, so a fixture-shaped value must not pass.
     const { fetchImpl, requests } = mockGithub({ run: trustedRunRecord({ path: WORKFLOW_PATH }) });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("NO usable workflow path") && e.message.includes("fail closed"),
     );
     assertNoZipDownload(requests, "no-suffix path");
@@ -562,7 +564,7 @@ describe("P125-01: trust-boundary rejections — every case through the REAL han
   test("missing workflow path metadata (no path) → reject fail-closed", async () => {
     const { fetchImpl, requests } = mockGithub({ run: trustedRunRecord({ path: undefined }) });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("NO usable workflow path") && e.message.includes("fail closed"),
     );
     assertNoZipDownload(requests, "missing path");
@@ -571,7 +573,7 @@ describe("P125-01: trust-boundary rejections — every case through the REAL han
   test("missing immutable workflow_id metadata (no workflow_id) → reject fail-closed", async () => {
     const { fetchImpl, requests } = mockGithub({ run: trustedRunRecord({ workflow_id: undefined }) });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("missing its workflow_id") && e.message.includes("fail closed"),
     );
     assertNoZipDownload(requests, "missing workflow_id");
@@ -583,7 +585,7 @@ describe("P125-01: trust-boundary rejections — every case through the REAL han
       workflow: { id: 888, name: WORKFLOW_NAME, path: ".github/workflows/attacker-clone.yml", state: "active" },
     });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("WRONG WORKFLOW IDENTITY") && e.message.includes("attacker-clone.yml"),
     );
     assertNoZipDownload(requests, "lookalike workflow id");
@@ -592,7 +594,7 @@ describe("P125-01: trust-boundary rejections — every case through the REAL han
   test("a LYING registry record (id != the requested workflow_id) → reject fail-closed", async () => {
     const { fetchImpl, requests } = mockGithub({ workflow: trustedWorkflowRecord({ id: 999_999_999 }) });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("WORKFLOW IDENTITY MISMATCH") && e.message.includes("immutable workflow_id"),
     );
     assertNoZipDownload(requests, "lying registry id");
@@ -601,7 +603,7 @@ describe("P125-01: trust-boundary rejections — every case through the REAL han
   test("registry record with a WRONG path (registry metadata mismatch) → reject", async () => {
     const { fetchImpl, requests } = mockGithub({ workflow: trustedWorkflowRecord({ path: ".github/workflows/not-the-producer.yml" }) });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("does not match the pinned workflow path"),
     );
     assertNoZipDownload(requests, "registry path mismatch");
@@ -610,7 +612,7 @@ describe("P125-01: trust-boundary rejections — every case through the REAL han
   test("registry record with a WRONG name (caller expects one name, GitHub reports another) → reject", async () => {
     const { fetchImpl, requests } = mockGithub({ workflow: trustedWorkflowRecord({ name: "renamed-producer" }) });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("WRONG WORKFLOW IDENTITY") && e.message.includes("renamed-producer"),
     );
     assertNoZipDownload(requests, "registry name mismatch");
@@ -619,7 +621,7 @@ describe("P125-01: trust-boundary rejections — every case through the REAL han
   test("registry record missing its numeric id → reject fail-closed", async () => {
     const { fetchImpl, requests } = mockGithub({ workflow: trustedWorkflowRecord({ id: undefined }) });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("WORKFLOW IDENTITY MISMATCH") && e.message.includes("immutable workflow_id"),
     );
     assertNoZipDownload(requests, "registry missing id");
@@ -628,7 +630,7 @@ describe("P125-01: trust-boundary rejections — every case through the REAL han
   test("registry workflow not active (disabled) → reject", async () => {
     const { fetchImpl, requests } = mockGithub({ workflow: trustedWorkflowRecord({ state: "disabled_manually" }) });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("not active") && e.message.includes("fail closed"),
     );
     assertNoZipDownload(requests, "inactive workflow");
@@ -637,7 +639,7 @@ describe("P125-01: trust-boundary rejections — every case through the REAL han
   test("trusted workflow absent from the registry (404) → reject", async () => {
     const { fetchImpl, requests } = mockGithub({ workflow: null });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("producer workflow registry record") && e.message.includes("404"),
     );
     assertNoZipDownload(requests, "registry 404");
@@ -646,7 +648,7 @@ describe("P125-01: trust-boundary rejections — every case through the REAL han
   test("run SHA differs from the requested source SHA → reject (provenance mismatch)", async () => {
     const { fetchImpl, requests } = mockGithub({ run: trustedRunRecord({ head_sha: "b".repeat(40) }) });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("provenance mismatch"),
     );
     assertNoZipDownload(requests, "commit mismatch");
@@ -656,7 +658,7 @@ describe("P125-01: trust-boundary rejections — every case through the REAL han
     for (const patch of [{ status: "in_progress", conclusion: null as unknown }, { status: "completed", conclusion: "failure" }]) {
       const { fetchImpl, requests } = mockGithub({ run: trustedRunRecord(patch) });
       await assert.rejects(
-        fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+        fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
         ClaimsProducerHandoffError,
       );
       assertNoZipDownload(requests, `run ${patch.status}/${String(patch.conclusion)}`);
@@ -666,7 +668,7 @@ describe("P125-01: trust-boundary rejections — every case through the REAL han
   test("wrong producer run ID (run does not exist) → reject", async () => {
     const { fetchImpl, requests } = mockGithub({ run: null });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("producer run") && e.message.includes("404"),
     );
     assertNoZipDownload(requests, "run 404");
@@ -681,7 +683,7 @@ describe("P125-01: artifact-to-run binding and artifact safety", () => {
       artifacts: [trustedArtifactRecord(zip.length, { workflow_run: { id: 4242, head_sha: COMMIT, head_branch: BRANCH, workflow_id: WORKFLOW_ID } })],
     });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("ARTIFACT/FROM-ANOTHER-RUN") && e.message.includes("belongs to run 4242"),
     );
     assertNoZipDownload(requests, "artifact run id mismatch");
@@ -694,7 +696,7 @@ describe("P125-01: artifact-to-run binding and artifact safety", () => {
       artifacts: [trustedArtifactRecord(zip.length, { workflow_run: undefined })],
     });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("missing its workflow_run run binding") && e.message.includes("fail closed"),
     );
     assertNoZipDownload(requests, "missing artifact run binding");
@@ -707,7 +709,7 @@ describe("P125-01: artifact-to-run binding and artifact safety", () => {
       artifacts: [trustedArtifactRecord(zip.length, { workflow_run: { id: RUN_ID, head_sha: "c".repeat(40), head_branch: BRANCH, workflow_id: WORKFLOW_ID } })],
     });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("ARTIFACT/FROM-ANOTHER-RUN") && e.message.includes("run binding head commit"),
     );
     assertNoZipDownload(requests, "artifact head_sha mismatch");
@@ -720,7 +722,7 @@ describe("P125-01: artifact-to-run binding and artifact safety", () => {
       artifacts: [trustedArtifactRecord(zip.length, { workflow_run: { id: RUN_ID, head_sha: COMMIT, head_branch: "feature/elsewhere", workflow_id: WORKFLOW_ID } })],
     });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("ARTIFACT/FROM-ANOTHER-RUN") && e.message.includes("run binding branch"),
     );
     assertNoZipDownload(requests, "artifact binding branch mismatch");
@@ -733,7 +735,7 @@ describe("P125-01: artifact-to-run binding and artifact safety", () => {
       artifacts: [trustedArtifactRecord(zip.length, { workflow_run: { id: RUN_ID, head_sha: COMMIT, head_branch: BRANCH, workflow_id: 888 } })],
     });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("ARTIFACT/FROM-ANOTHER-RUN") && e.message.includes("run binding workflow id"),
     );
     assertNoZipDownload(requests, "artifact binding workflow id mismatch");
@@ -745,7 +747,7 @@ describe("P125-01: artifact-to-run binding and artifact safety", () => {
       artifacts: [trustedArtifactRecord(oversized)],
     });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("exceeds the configured") && e.message.includes("BEFORE download"),
     );
     assertNoZipDownload(requests, "oversized artifact");
@@ -754,7 +756,7 @@ describe("P125-01: artifact-to-run binding and artifact safety", () => {
   test("artifact listing without the claims artifact name → reject", async () => {
     const { fetchImpl } = mockGithub({ artifacts: [{ id: 1, name: "some-other-upload", expired: false, size_in_bytes: 10 }] });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("NO artifact named") && e.message.includes("missing artifact"),
     );
   });
@@ -764,7 +766,7 @@ describe("P125-01: artifact-to-run binding and artifact safety", () => {
       artifacts: [trustedArtifactRecord(100, { id: 1 }), trustedArtifactRecord(100, { id: 2 })],
     });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("AMBIGUOUS"),
     );
   });
@@ -772,7 +774,7 @@ describe("P125-01: artifact-to-run binding and artifact safety", () => {
   test("expired artifact → reject", async () => {
     const { fetchImpl } = mockGithub({ artifacts: [trustedArtifactRecord(100, { expired: true })] });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("EXPIRED"),
     );
   });
@@ -780,7 +782,7 @@ describe("P125-01: artifact-to-run binding and artifact safety", () => {
   test("artifact download unavailable → reject", async () => {
     const { fetchImpl } = mockGithub({ zipStatus: 404 });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("download failed") || e.message.includes("unavailable"),
     );
   });
@@ -789,7 +791,7 @@ describe("P125-01: artifact-to-run binding and artifact safety", () => {
     const zip = buildZip([{ name: "snapshot.json", data: Buffer.from(validArtifactText(), "utf8") }]);
     const { fetchImpl } = mockGithub({ zip });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("does not contain the expected"),
     );
   });
@@ -801,7 +803,7 @@ describe("P125-01: artifact-to-run binding and artifact safety", () => {
       artifacts: [trustedArtifactRecord(zip.length + 1)],
     });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("DIGEST/BYTE-LENGTH MISMATCH"),
     );
   });
@@ -810,7 +812,7 @@ describe("P125-01: artifact-to-run binding and artifact safety", () => {
     const zip = buildZip([{ name: CLAIMS_PRODUCER_ARTIFACT_NAME, data: Buffer.from(validArtifactText(), "utf8") }], { zeroCrc: true });
     const { fetchImpl } = mockGithub({ zip });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: ClaimsProducerHandoffError) => e.message.includes("CRC32"),
     );
     // And the low-level reader agrees.
@@ -821,7 +823,7 @@ describe("P125-01: artifact-to-run binding and artifact safety", () => {
     const zip = buildZip([{ name: CLAIMS_PRODUCER_ARTIFACT_NAME, data: Buffer.from("{\"format_version\":2}", "utf8") }]);
     const { fetchImpl } = mockGithub({ zip, artifacts: [trustedArtifactRecord(zip.length)] });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: unknown) => e instanceof Error && /schema|claims/i.test(e.message),
     );
   });
@@ -837,7 +839,7 @@ describe("P125-01: artifact-to-run binding and artifact safety", () => {
     const zip = buildZip([{ name: CLAIMS_PRODUCER_ARTIFACT_NAME, data: Buffer.from(text, "utf8") }]);
     const { fetchImpl } = mockGithub({ zip, artifacts: [trustedArtifactRecord(zip.length)] });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ ...handoffArgs(), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: unknown) => e instanceof Error && /reconciliation|enumerated|consisten/i.test(e.message),
     );
   });
@@ -846,7 +848,7 @@ describe("P125-01: artifact-to-run binding and artifact safety", () => {
     const zip = buildZip([{ name: CLAIMS_PRODUCER_ARTIFACT_NAME, data: Buffer.from(validArtifactText(), "utf8") }]);
     const { fetchImpl } = mockGithub({ zip, artifacts: [trustedArtifactRecord(zip.length)] });
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({ token: "t".repeat(12), expectations: expectations({ expectedPool: key(0x99).toBase58() }), fetchImpl }),
+      fetchVerifiedClaimsArtifactViaTestHarness({ token: "t".repeat(12), expectations: expectations({ expectedPool: key(0x99).toBase58() }), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
       (e: unknown) => e instanceof Error && /pool/i.test(e.message),
     );
   });
@@ -858,10 +860,10 @@ describe("P125-01: artifact-to-run binding and artifact safety", () => {
       return new Response(null, { status: 500 });
     }) as unknown as typeof fetch;
     await assert.rejects(
-      fetchVerifiedClaimsArtifact({
+      fetchVerifiedClaimsArtifactViaTestHarness({
         token: "t",
         expectations: expectations({ producerIdentity: "not-the-pinned-producer" }),
-        fetchImpl,
+        testHarness: { fetchImpl: fetchImpl, forTestHarnessUseOnly: true },
       }),
       /pinned producer identity/,
     );
@@ -876,9 +878,9 @@ describe("I-06: publish composition — invalid cases cause ZERO publication sid
 
     // Happy path: the publisher receives the TYPED handoff result (bytes + evidence).
     const good = mockGithub({ zip });
-    const out = await publishVerifiedProducerArtifact({
+    const out = await publishVerifiedProducerArtifactViaTestHarness({
       ...handoffArgs(),
-      fetchImpl: good.fetchImpl,
+      testHarness: { fetchImpl: good.fetchImpl, forTestHarnessUseOnly: true },
       publish: async (handoff) => {
         publishCalls += 1;
         assert.equal(handoff.artifactId, 9001);
@@ -918,10 +920,10 @@ describe("I-06: publish composition — invalid cases cause ZERO publication sid
     for (const c of cases) {
       publishCalls = 0;
       await assert.rejects(
-        publishVerifiedProducerArtifact({
+        publishVerifiedProducerArtifactViaTestHarness({
           token: "t".repeat(12),
           expectations: c.expectations ?? expectations(),
-          fetchImpl: c.mock.fetchImpl,
+          testHarness: { fetchImpl: c.mock.fetchImpl, forTestHarnessUseOnly: true },
           publish: async () => {
             publishCalls += 1;
             return true;
@@ -974,9 +976,9 @@ describe("P125-01: evidence propagation through the publication composition", ()
     const { fetchImpl } = mockGithub({ zip });
     const receivedBox: { handoff: ClaimsProducerHandoffResult | null } = { handoff: null };
     const store = new InMemoryClaimsReleaseStore();
-    const result = await publishVerifiedProducerArtifact({
+    const result = await publishVerifiedProducerArtifactViaTestHarness({
       ...handoffArgs(),
-      fetchImpl,
+      testHarness: { fetchImpl: fetchImpl, forTestHarnessUseOnly: true },
       publish: async (handoff) => {
         receivedBox.handoff = handoff;
         return composeCliStyle(handoff, store);
@@ -1021,9 +1023,9 @@ describe("P125-01: evidence propagation through the publication composition", ()
     const { fetchImpl } = mockGithub({ zip });
     const store = new InMemoryClaimsReleaseStore();
     await assert.rejects(
-      publishVerifiedProducerArtifact({
+      publishVerifiedProducerArtifactViaTestHarness({
         ...handoffArgs(),
-        fetchImpl,
+        testHarness: { fetchImpl: fetchImpl, forTestHarnessUseOnly: true },
         publish: async (handoff) => {
           const evidence = claimsTrustedProducerEvidenceFromHandoff(handoff);
           // The caller (or an env-declared value) tries to substitute its
@@ -1043,9 +1045,9 @@ describe("P125-01: evidence propagation through the publication composition", ()
     const { fetchImpl } = mockGithub({ zip });
     const store = new InMemoryClaimsReleaseStore();
     await assert.rejects(
-      publishVerifiedProducerArtifact({
+      publishVerifiedProducerArtifactViaTestHarness({
         ...handoffArgs(),
-        fetchImpl,
+        testHarness: { fetchImpl: fetchImpl, forTestHarnessUseOnly: true },
         publish: async (handoff) => {
           const evidence = claimsTrustedProducerEvidenceFromHandoff(handoff);
           const forged = { ...evidence, artifactSha256: "e".repeat(64) };
@@ -1077,9 +1079,9 @@ describe("P125-01: evidence propagation through the publication composition", ()
       const { fetchImpl } = mockGithub({ zip });
       const store = new InMemoryClaimsReleaseStore();
       await assert.rejects(
-        publishVerifiedProducerArtifact({
+        publishVerifiedProducerArtifactViaTestHarness({
           ...handoffArgs(),
-          fetchImpl,
+          testHarness: { fetchImpl: fetchImpl, forTestHarnessUseOnly: true },
           publish: async (handoff) => {
             const evidence = claimsTrustedProducerEvidenceFromHandoff(handoff);
             const forged = { ...evidence, ...c.patch } as ReturnType<typeof claimsTrustedProducerEvidenceFromHandoff>;

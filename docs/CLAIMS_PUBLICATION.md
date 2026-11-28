@@ -297,6 +297,45 @@ Caller-supplied values (`--producer-repo`, `--producer-workflow`,
 the consumer's pinned constants or the handoff refuses before any
 network call.
 
+#### Verifier-issued authenticity and the trusted verification boundary (P125-01 R1-02)
+
+The publication path accepts ONLY the exact, SEALED handoff result issued
+by the verifier:
+
+* The verifier deep-freezes its result (top-level scalars + the nested
+  `trustedProducer` record) and registers the exact object in a
+  module-private registry. No registration API, brand value, or copyable
+  marker is exported — a hand-constructed, spread-cloned,
+  `structuredClone`d, or serialized/deserialized lookalike is a different
+  object and is refused, with zero publication side effects, before any
+  write.
+* `publishVerifiedProducerArtifact()` and `runClaimsPublicationSequence()`
+  re-assert authenticity (registry membership + intact freeze + the
+  exposed bytes still hashing to the verification-time digest) before the
+  publish callback and before every later step; the sequence additionally
+  publishes from an OWNED defensive byte snapshot.
+
+The authenticity registry marks verifier-ISSUED objects, so the evidence
+a verifier accepts is part of the security property. The production
+verifier therefore has a TRUSTED VERIFICATION BOUNDARY (R1-02 closure):
+
+* `fetchVerifiedClaimsArtifact()` and `publishVerifiedProducerArtifact()`
+  accept NO transport option. They are hard-wired to the real
+  GitHub-backed fetch captured once at module load
+  (`REAL_GITHUB_FETCH`), so a verifier-issued handoff can only be minted
+  against REAL GitHub API responses. A `fetchImpl` property anywhere in
+  the options object — including one injected through a type escape — is
+  refused before any check, network call, registration, or
+  publish-callback invocation. A later monkey-patch of `globalThis.fetch`
+  cannot redirect them.
+* Controlled/mock GitHub transports exist ONLY behind the explicitly
+  named test-harness seam (`fetchVerifiedClaimsArtifactViaTestHarness` /
+  `publishVerifiedProducerArtifactViaTestHarness`, options
+  `testHarness: { fetchImpl, forTestHarnessUseOnly: true }`), which keeps
+  the full pipeline testable offline. Production publication code (the
+  publication CLI and every caller of the production composition) MUST
+  NOT reference the seam.
+
 #### What code enforces vs. what GitHub repository controls must enforce
 
 Code-enforced (this repository): repository, branch, workflow path +

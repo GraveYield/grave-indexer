@@ -40,6 +40,7 @@ import {
   ClaimsProducerHandoffError,
   assertVerifierIssuedClaimsHandoff,
   publishVerifiedProducerArtifact,
+  publishVerifiedProducerArtifactViaTestHarness,
   type ClaimsProducerHandoffResult,
 } from "../src/claimsProducerHandoff.js";
 import {
@@ -140,10 +141,10 @@ describe("R1-02 A: publish-callback mutation attempts cannot alter publication i
       const pristineEvidence = claimsTrustedProducerEvidenceFromHandoff(env.handoff);
       const { store, tracked, writes } = trackedPublicationStore();
 
-      const result = await publishVerifiedProducerArtifact({
+      const result = await publishVerifiedProducerArtifactViaTestHarness({
         token: "t".repeat(12),
         expectations: env.expectations,
-        fetchImpl: env.fetchImpl,
+        testHarness: { fetchImpl: env.fetchImpl, forTestHarnessUseOnly: true },
         publish: async (handoff) => {
           // The callback tries to mutate — exactly the R1-02 bypass.
           let mutationOutcome: "silent" | "threw" = "silent";
@@ -183,10 +184,10 @@ describe("R1-02 A: publish-callback mutation attempts cannot alter publication i
     const { store, tracked, writes } = trackedPublicationStore();
 
     await assert.rejects(
-      publishVerifiedProducerArtifact({
+      publishVerifiedProducerArtifactViaTestHarness({
         token: "t".repeat(12),
         expectations: env.expectations,
-        fetchImpl: env.fetchImpl,
+        testHarness: { fetchImpl: env.fetchImpl, forTestHarnessUseOnly: true },
         publish: async (handoff) => {
           // The bytes are a typed-array VIEW — not frozen (Object.freeze on a
           // non-empty typed array throws) — so the alias mutation succeeds
@@ -396,10 +397,10 @@ describe("R1-02 E: an authentic unmodified handoff publishes; all 14 persisted f
     assert.deepEqual(Object.keys(expected).sort(), [...expectedKeys].sort(), "the evidence must carry exactly the 14 persisted provenance fields");
 
     const store = new InMemoryClaimsReleaseStore();
-    const result = await publishVerifiedProducerArtifact({
+    const result = await publishVerifiedProducerArtifactViaTestHarness({
       token: "t".repeat(12),
       expectations: env.expectations,
-      fetchImpl: env.fetchImpl,
+      testHarness: { fetchImpl: env.fetchImpl, forTestHarnessUseOnly: true },
       publish: (handoff) => runClaimsPublicationSequence({ store, input: cliCompositionInput(handoff) }),
     });
 

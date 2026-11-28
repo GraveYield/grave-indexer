@@ -4,13 +4,17 @@
 // for publication tests.
 //
 // The R1-02 publication boundary refuses hand-crafted handoff objects —
-// only the exact sealed object returned by `fetchVerifiedClaimsArtifact()`
-// may enter the publication path. Publication tests must therefore obtain
-// their `verifiedHandoff` from the REAL verifier, exactly as production
-// does. This module runs the real handoff pipeline (run identity, workflow
-// registry, artifact run-binding, zip download, CRC, claims-grade byte
-// verification) against a minimal controlled mock of the GitHub Actions
-// API — NO network, NO dispatch, NO publication side effect.
+// only the exact sealed object returned by the verifier may enter the
+// publication path. Publication tests must therefore obtain their
+// `verifiedHandoff` from the REAL verification engine, exactly as
+// production does — driven through the explicit `ViaTestHarness` seam
+// (P125-01 R1-02 closure), the ONLY route for a controlled GitHub
+// transport; the production API binds the real GitHub-backed fetch and
+// accepts no transport option. This module runs the real handoff pipeline
+// (run identity, workflow registry, artifact run-binding, zip download,
+// CRC, claims-grade byte verification) against a minimal controlled mock
+// of the GitHub Actions API — NO network, NO dispatch, NO publication
+// side effect.
 //
 // `verifiedHandoffFixture()` returns a sealed (deep-frozen) handoff bound
 // to the given artifact bytes + source commit. For fixtures whose bytes are
@@ -37,6 +41,7 @@ import {
   TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
   TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
   fetchVerifiedClaimsArtifact,
+  fetchVerifiedClaimsArtifactViaTestHarness,
   type ClaimsProducerExpectations,
   type ClaimsProducerHandoffResult,
 } from "../src/claimsProducerHandoff.js";
@@ -230,7 +235,7 @@ export async function verifiedHandoffFixture(
   opts?: { runId?: number; artifactId?: number },
 ): Promise<ClaimsProducerHandoffResult> {
   const { fetchImpl, expectations } = verifierFixtureMock(bytes, sourceCommit, opts);
-  return fetchVerifiedClaimsArtifact({ token: "t".repeat(12), expectations, fetchImpl });
+  return fetchVerifiedClaimsArtifactViaTestHarness({ token: "t".repeat(12), expectations, testHarness: { fetchImpl, forTestHarnessUseOnly: true } });
 }
 
 /**
@@ -250,7 +255,7 @@ export async function verifierFixtureEnv(
   zipByteLength: number;
 }> {
   const { fetchImpl, zip, expectations } = verifierFixtureMock(bytes, sourceCommit, opts);
-  const handoff = await fetchVerifiedClaimsArtifact({ token: "t".repeat(12), expectations, fetchImpl });
+  const handoff = await fetchVerifiedClaimsArtifactViaTestHarness({ token: "t".repeat(12), expectations, testHarness: { fetchImpl, forTestHarnessUseOnly: true } });
   return { handoff, fetchImpl, expectations, zipByteLength: zip.length };
 }
 
