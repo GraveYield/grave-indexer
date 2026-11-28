@@ -65,6 +65,7 @@ import {
   TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
   type ClaimsProducerHandoffResult,
 } from "../src/claimsProducerHandoff.js";
+import { verifiedHandoffForPublicationInput } from "./verifiedHandoffFixture.js";
 
 // ── Fixture factory (independent of the fleet-core one; same semantics) ──
 
@@ -332,31 +333,16 @@ describe("claimsArtifact verification (publication gate)", () => {
 const DEFAULT_PUBLICATION_COMMIT = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /**
- * P125-01 (R1): the canonical VALID verified-handoff fixture for `f` bound
- * to `sourceCommit` — exactly the shape `fetchVerifiedClaimsArtifact()`
- * returns on success, so the publication's field-for-field handoff binding
- * is exercised against a faithful fixture.
+ * P125-01 (R1/R1-02): the canonical AUTHENTIC verified-handoff fixture for
+ * `f` bound to `sourceCommit` — a sealed, verifier-issued result produced by
+ * the REAL `fetchVerifiedClaimsArtifact()` (via the controlled Actions-API
+ * mock in verifiedHandoffFixture.ts), so the publication's runtime
+ * authenticity gate and field-for-field handoff binding are exercised
+ * exactly as production enforces them. A hand-crafted handoff object would
+ * now be refused by the publication boundary.
  */
-function handoffFor(f: Fixture, sourceCommit: string = DEFAULT_PUBLICATION_COMMIT): ClaimsProducerHandoffResult {
-  return {
-    bytes: f.bytes,
-    runHeadSha: sourceCommit,
-    artifactId: 9001,
-    artifactName: CLAIMS_PRODUCER_ARTIFACT_NAME,
-    artifactZipByteLength: f.bytes.byteLength + 64,
-    artifactSha256Hex: claimsSha256Hex(f.bytes),
-    trustedProducer: {
-      repo: TRUSTED_CLAIMS_PRODUCER_REPO,
-      headRepo: TRUSTED_CLAIMS_PRODUCER_REPO,
-      branch: TRUSTED_CLAIMS_PRODUCER_BRANCH,
-      workflowPath: TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
-      workflowRef: "refs/heads/main",
-      workflowId: 433_697_378,
-      workflowName: TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
-      runId: 42,
-      sourceSha: sourceCommit,
-    },
-  };
+async function handoffFor(f: Fixture, sourceCommit: string = DEFAULT_PUBLICATION_COMMIT): Promise<ClaimsProducerHandoffResult> {
+  return verifiedHandoffForPublicationInput(f.bytes, sourceCommit);
 }
 
 /**
@@ -364,29 +350,29 @@ function handoffFor(f: Fixture, sourceCommit: string = DEFAULT_PUBLICATION_COMMI
  * `claimsTrustedProducerEvidenceFromHandoff()` produces for the canonical
  * verified handoff of fixture `f` against `sourceCommit`.
  */
-function trustedEvidence(
+async function trustedEvidence(
   f: Fixture,
   sourceCommit: string = DEFAULT_PUBLICATION_COMMIT,
   overrides?: Partial<ClaimsTrustedProducerEvidence>,
-): ClaimsTrustedProducerEvidence {
+): Promise<ClaimsTrustedProducerEvidence> {
   return {
-    ...claimsTrustedProducerEvidenceFromHandoff(handoffFor(f, sourceCommit)),
+    ...claimsTrustedProducerEvidenceFromHandoff(await handoffFor(f, sourceCommit)),
     ...overrides,
   };
 }
 
-function publicationInput(f: Fixture, overrides?: Partial<ClaimsPublicationInput> & { sourceCommit?: string }): ClaimsPublicationInput {
+async function publicationInput(f: Fixture, overrides?: Partial<ClaimsPublicationInput> & { sourceCommit?: string }): Promise<ClaimsPublicationInput> {
   const sourceCommit = overrides?.sourceCommit ?? DEFAULT_PUBLICATION_COMMIT;
   return {
     artifactBytes: f.bytes,
     sourceCommit,
     producer: { identity: "grave-snapshotter-cli", version: "protocol-main-9bb2208" },
     publishedAtUnixMs: 1_800_000_000_000,
-    trustedProducer: trustedEvidence(f, sourceCommit, overrides?.trustedProducer as Partial<ClaimsTrustedProducerEvidence> | undefined),
-    // P125-01 (R1): the canonical VERIFIED handoff the publication binds
-    // every persisted provenance field to (unpatched — a tampered evidence
-    // object must be rejected against it).
-    verifiedHandoff: handoffFor(f, sourceCommit),
+    trustedProducer: await trustedEvidence(f, sourceCommit, overrides?.trustedProducer as Partial<ClaimsTrustedProducerEvidence> | undefined),
+    // P125-01 (R1/R1-02): the canonical AUTHENTIC verifier-issued handoff
+    // the publication binds every persisted provenance field to
+    // (unpatched — a tampered evidence object must be rejected against it).
+    verifiedHandoff: await handoffFor(f, sourceCommit),
     ...overrides,
   };
 }
@@ -395,7 +381,7 @@ describe("claims publication sequence (draft-first, fixture store)", () => {
   test("a valid D3 artifact publishes; the pointer chain verifies end-to-end", async () => {
     const f = buildFixture();
     const store = new InMemoryClaimsReleaseStore();
-    const result = await runClaimsPublicationSequence({ store, input: publicationInput(f) });
+    const result = await runClaimsPublicationSequence({ store, input: await publicationInput(f) });
     assert.deepEqual(result.executed, [
       "validate-artifact",
       "compute-digest",
@@ -428,7 +414,7 @@ describe("claims publication sequence (draft-first, fixture store)", () => {
     const stableArtifact = await store.fetchAssetByTag(pointer.versionedTag, CLAIMS_ARTIFACT_ASSET_NAME);
     assert.equal(claimsSha256Hex(stableArtifact), pointer.artifact.sha256);
     assert.equal(stableArtifact.byteLength, pointer.artifact.byteLength);
-    assert.deepEqual(stableArtifact, f.bytes);
+    assert.deepEqual(Buffer.from(stableArtifact), Buffer.from(f.bytes));
   });
 
   test("invalid schema, missing provenance, failed integrity, invalid root BLOCK publication", async () => {
@@ -444,7 +430,7 @@ describe("claims publication sequence (draft-first, fixture store)", () => {
     for (const c of cases) {
       const store = new InMemoryClaimsReleaseStore();
       await assert.rejects(
-        runClaimsPublicationSequence({ store, input: publicationInput(c.fixture) }),
+        runClaimsPublicationSequence({ store, input: await publicationInput(c.fixture) }),
         (e: Error) =>
           e instanceof ClaimsPublicationError ||
           e instanceof ClaimsArtifactError,
@@ -474,7 +460,7 @@ describe("claims publication sequence (draft-first, fixture store)", () => {
     }
     const store = new CorruptingStore();
     await assert.rejects(
-      runClaimsPublicationSequence({ store, input: publicationInput(f) }),
+      runClaimsPublicationSequence({ store, input: await publicationInput(f) }),
       (e: ClaimsPublicationError) => e.message.includes("digest/length mismatch"),
     );
     assert.equal(await store.stableRefSha(), null, "no pointer promotion after a failed readback");
@@ -485,12 +471,12 @@ describe("claims publication sequence (draft-first, fixture store)", () => {
   test("a failed upload/readback/verification leaves the previous stable pointer unchanged", async () => {
     const f1 = buildFixture();
     const store = new InMemoryClaimsReleaseStore();
-    const first = await runClaimsPublicationSequence({ store, input: publicationInput(f1) });
+    const first = await runClaimsPublicationSequence({ store, input: await publicationInput(f1) });
     const refBefore = await store.stableRefSha();
 
     const f2 = buildFixture({ tamperRoot: true });
     await assert.rejects(
-      runClaimsPublicationSequence({ store, input: publicationInput(f2, { publishedAtUnixMs: 1_800_000_060_000 }) }),
+      runClaimsPublicationSequence({ store, input: await publicationInput(f2, { publishedAtUnixMs: 1_800_000_060_000 }) }),
       (e: Error) => e instanceof ClaimsPublicationError || e instanceof ClaimsArtifactError,
     );
     assert.equal(await store.stableRefSha(), refBefore, "previous pointer preserved");
@@ -498,7 +484,7 @@ describe("claims publication sequence (draft-first, fixture store)", () => {
 
     // A readback fault for a SECOND (valid) artifact also preserves it.
     const store2 = new InMemoryClaimsReleaseStore();
-    const good = await runClaimsPublicationSequence({ store: store2, input: publicationInput(f1) });
+    const good = await runClaimsPublicationSequence({ store: store2, input: await publicationInput(f1) });
     const ref2 = await store2.stableRefSha();
     const f3 = buildFixture();
     await assert.rejects(
@@ -509,7 +495,7 @@ describe("claims publication sequence (draft-first, fixture store)", () => {
             return Reflect.get(target, prop, receiver);
           },
         }) as InMemoryClaimsReleaseStore,
-        input: publicationInput(f3, { publishedAtUnixMs: 1_800_000_120_000 }),
+        input: await publicationInput(f3, { publishedAtUnixMs: 1_800_000_120_000 }),
       }),
     );
     assert.equal(await store2.stableRefSha(), ref2, "previous pointer preserved on readback failure");
@@ -520,12 +506,12 @@ describe("claims publication sequence (draft-first, fixture store)", () => {
   test("immutable identities cannot be overwritten (duplicate tag aborts, assets never mutate)", async () => {
     const f = buildFixture();
     const store = new InMemoryClaimsReleaseStore();
-    const first = await runClaimsPublicationSequence({ store, input: publicationInput(f) });
+    const first = await runClaimsPublicationSequence({ store, input: await publicationInput(f) });
     const assetsBefore = await store.fetchAssetByTag(first.activatedTag!, CLAIMS_ARTIFACT_ASSET_NAME);
 
     // Same stamp + commit → same tag → the duplicate gate must abort.
     await assert.rejects(
-      runClaimsPublicationSequence({ store, input: publicationInput(f) }),
+      runClaimsPublicationSequence({ store, input: await publicationInput(f) }),
       (e: ClaimsPublicationError) => e.message.includes("already exists"),
     );
     const assetsAfter = await store.fetchAssetByTag(first.activatedTag!, CLAIMS_ARTIFACT_ASSET_NAME);
@@ -538,7 +524,7 @@ describe("claims publication sequence (draft-first, fixture store)", () => {
   test("rollback restores the previous pointer after a post-activation failure", async () => {
     const f1 = buildFixture();
     const store = new InMemoryClaimsReleaseStore();
-    const first = await runClaimsPublicationSequence({ store, input: publicationInput(f1) });
+    const first = await runClaimsPublicationSequence({ store, input: await publicationInput(f1) });
     // The rollback reference: the pointer the FIRST run left stable.
     const firstRefSha = (await store.stableRefSha())!;
     const previous = { versionedTag: first.activatedTag!, tagObjectSha: firstRefSha, pointer: parseClaimsPointer((await store.fetchTagObject(firstRefSha)).message) };
@@ -577,7 +563,7 @@ describe("claims publication sequence (draft-first, fixture store)", () => {
   test("first-publication rollback removes the ref; second-publication rollback verifies", async () => {
     const f = buildFixture();
     const store = new InMemoryClaimsReleaseStore();
-    const first = await runClaimsPublicationSequence({ store, input: publicationInput(f) });
+    const first = await runClaimsPublicationSequence({ store, input: await publicationInput(f) });
     const outcome = await rollbackClaimsStableReference({
       store,
       previous: first.previous, // null — first publication
@@ -646,7 +632,7 @@ describe("P125-01: trusted-producer evidence persists through the publication", 
   test("the validated evidence is persisted VERBATIM in the immutable manifest and echoed in the result", async () => {
     const f = buildFixture();
     const store = new InMemoryClaimsReleaseStore();
-    const inp = publicationInput(f);
+    const inp = await publicationInput(f);
     const result = await runClaimsPublicationSequence({ store, input: inp });
     // The sequence echoes the validated evidence.
     assert.deepEqual(result.trustedProducer, inp.trustedProducer);
@@ -663,7 +649,7 @@ describe("P125-01: trusted-producer evidence persists through the publication", 
   test("the stable pointer references the publication whose manifest carries the evidence", async () => {
     const f = buildFixture();
     const store = new InMemoryClaimsReleaseStore();
-    const inp = publicationInput(f);
+    const inp = await publicationInput(f);
     const result = await runClaimsPublicationSequence({ store, input: inp });
     // Follow the full pointer identity chain: stable ref → tag object → pointer → versioned release.
     const refSha = await store.stableRefSha();
@@ -677,13 +663,14 @@ describe("P125-01: trusted-producer evidence persists through the publication", 
     assert.equal(manifestArtifact.sha256, pointer.artifact.sha256);
   });
 
-  test("the handoff-derived evidence mapping reproduces the handoff result exactly", () => {
+  test("the handoff-derived evidence mapping reproduces the handoff result exactly", async () => {
     const f = buildFixture();
-    const evidence = trustedEvidence(f);
+    const evidence = await trustedEvidence(f);
     // Structural + pin + artifact validation accepts the canonical evidence
     // bound to the canonical verified handoff.
+    const authenticHandoff = await handoffFor(f);
     assert.doesNotThrow(() =>
-      validateClaimsTrustedProducerEvidence(evidence, handoffFor(f), {
+      validateClaimsTrustedProducerEvidence(evidence, authenticHandoff, {
         sourceCommit: DEFAULT_PUBLICATION_COMMIT,
         artifactSha256: claimsSha256Hex(f.bytes),
         artifactByteLength: f.bytes.byteLength,
@@ -691,7 +678,7 @@ describe("P125-01: trusted-producer evidence persists through the publication", 
     );
   });
 
-  test("R1: a pin-passing, structurally valid evidence that disagrees with the verified handoff on ANY provenance field is rejected", () => {
+  test("R1: a pin-passing, structurally valid evidence that disagrees with the verified handoff on ANY provenance field is rejected", async () => {
     const f = buildFixture();
     // Each value passes the structural checks AND the consumer trust pins
     // AND the artifact binding — only the field-for-field binding to the
@@ -706,8 +693,10 @@ describe("P125-01: trusted-producer evidence persists through the publication", 
       { label: "artifactZipByteLength (API-recorded zip size)", patch: { artifactZipByteLength: 999_999 } },
     ];
     for (const c of cases) {
+      const authenticHandoff = await handoffFor(f);
+      const patchedEvidence = await trustedEvidence(f, DEFAULT_PUBLICATION_COMMIT, c.patch);
       assert.throws(
-        () => validateClaimsTrustedProducerEvidence(trustedEvidence(f, DEFAULT_PUBLICATION_COMMIT, c.patch), handoffFor(f), {
+        () => validateClaimsTrustedProducerEvidence(patchedEvidence, authenticHandoff, {
           sourceCommit: DEFAULT_PUBLICATION_COMMIT,
           artifactSha256: claimsSha256Hex(f.bytes),
           artifactByteLength: f.bytes.byteLength,
@@ -718,11 +707,12 @@ describe("P125-01: trusted-producer evidence persists through the publication", 
     }
   });
 
-  test("R1: evidence carrying an unexpected (extra) field is rejected", () => {
+  test("R1: evidence carrying an unexpected (extra) field is rejected", async () => {
     const f = buildFixture();
-    const evidence = { ...trustedEvidence(f), callerInjectedField: "surprise" } as unknown as ClaimsTrustedProducerEvidence;
+    const evidence = { ...(await trustedEvidence(f)), callerInjectedField: "surprise" } as unknown as ClaimsTrustedProducerEvidence;
+    const authenticHandoff = await handoffFor(f);
     assert.throws(
-      () => validateClaimsTrustedProducerEvidence(evidence, handoffFor(f), {
+      () => validateClaimsTrustedProducerEvidence(evidence, authenticHandoff, {
         sourceCommit: DEFAULT_PUBLICATION_COMMIT,
         artifactSha256: claimsSha256Hex(f.bytes),
         artifactByteLength: f.bytes.byteLength,
@@ -734,8 +724,8 @@ describe("P125-01: trusted-producer evidence persists through the publication", 
   test("R1: a valid verified handoff publishes and every persisted provenance field matches the verified handoff exactly", async () => {
     const f = buildFixture();
     const store = new InMemoryClaimsReleaseStore();
-    const result = await runClaimsPublicationSequence({ store, input: publicationInput(f) });
-    const handoff = handoffFor(f);
+    const result = await runClaimsPublicationSequence({ store, input: await publicationInput(f) });
+    const handoff = await handoffFor(f);
     const expected = claimsTrustedProducerEvidenceFromHandoff(handoff);
     // The persisted manifest record is the handoff-derived one, field-for-field.
     const manifest = JSON.parse(
@@ -759,7 +749,7 @@ describe("P125-01: trusted-producer evidence persists through the publication", 
     await assert.rejects(
       runClaimsPublicationSequence({
         store,
-        input: { ...publicationInput(f), trustedProducer: undefined as unknown as ClaimsTrustedProducerEvidence },
+        input: { ...(await publicationInput(f)), trustedProducer: undefined as unknown as ClaimsTrustedProducerEvidence },
       }),
       (e: ClaimsPublicationError) => e.message.includes("trusted-producer evidence is missing or malformed"),
     );
@@ -799,7 +789,7 @@ describe("P125-01: trusted-producer evidence persists through the publication", 
       const f = buildFixture();
       const store = new InMemoryClaimsReleaseStore();
       await assert.rejects(
-        runClaimsPublicationSequence({ store, input: publicationInput(f, { trustedProducer: trustedEvidence(f, DEFAULT_PUBLICATION_COMMIT, c.patch) }) }),
+        runClaimsPublicationSequence({ store, input: await publicationInput(f, { trustedProducer: await trustedEvidence(f, DEFAULT_PUBLICATION_COMMIT, c.patch) }) }),
         (e: ClaimsPublicationError) => e.message.includes("P125-01") || e.message.includes("trusted-producer evidence"),
         `case must fail closed: ${c.label}`,
       );
@@ -813,7 +803,7 @@ describe("P125-01: trusted-producer evidence persists through the publication", 
     for (const bogus of [null, "garbage", [], 42] as unknown as ClaimsTrustedProducerEvidence[]) {
       const store = new InMemoryClaimsReleaseStore();
       await assert.rejects(
-        runClaimsPublicationSequence({ store, input: { ...publicationInput(f), trustedProducer: bogus } }),
+        runClaimsPublicationSequence({ store, input: { ...(await publicationInput(f)), trustedProducer: bogus } }),
         ClaimsPublicationError,
       );
       assert.deepEqual(await store.listTags(), []);
@@ -828,7 +818,7 @@ describe("P125-01: trusted-producer evidence persists through the publication", 
     const f1 = buildFixture();
     const f2 = buildFixture({ pool: key(0xcc) });
     const store = new InMemoryClaimsReleaseStore();
-    const inp = { ...publicationInput(f1), artifactBytes: f2.bytes };
+    const inp = { ...(await publicationInput(f1)), artifactBytes: f2.bytes };
     await assert.rejects(
       runClaimsPublicationSequence({ store, input: inp }),
       (e: ClaimsPublicationError) => e.message.includes("ARTIFACT/EVIDENCE MISMATCH"),

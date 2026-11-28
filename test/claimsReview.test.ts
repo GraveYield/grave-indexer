@@ -24,6 +24,7 @@ import {
   type ClaimsTrustedProducerEvidence,
 } from "../src/claimsPublication.js";
 import { runClaimsPublicationSequence } from "../src/claimsPublication.js";
+import { claimsTrustedProducerEvidenceFromHandoff } from "../src/claimsPublication.js";
 import { GitHubClaimsReleaseStore, GitHubStoreError } from "../src/claimsGitHubStore.js";
 import { UNCX_RAYDIUM_AMM_V4_LOCKER_PROGRAM_ID } from "../src/claimsArtifact.js";
 import {
@@ -34,6 +35,8 @@ import {
   TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
   type ClaimsProducerHandoffResult,
 } from "../src/claimsProducerHandoff.js";
+
+import { verifiedHandoffForPublicationInput } from "./verifiedHandoffFixture.js";
 
 // ── shared fixture helpers (self-contained) ──
 import { PublicKey } from "@solana/web3.js";
@@ -93,8 +96,14 @@ function validArtifactText(opts?: { snapshotSlot?: string; totalSupply?: string;
   });
 }
 
-function input(text: string, overrides?: { sourceCommit?: string }): { store: InMemoryClaimsReleaseStore; input: Parameters<typeof runClaimsPublicationSequence>[0]["input"] } {
+async function input(text: string, overrides?: { sourceCommit?: string }): Promise<{ store: InMemoryClaimsReleaseStore; input: Parameters<typeof runClaimsPublicationSequence>[0]["input"] }> {
   const sourceCommit = overrides?.sourceCommit ?? "a".repeat(40);
+  // P125-01 (R1/R1-02): the canonical AUTHENTIC verifier-issued handoff for
+  // this fixture — a sealed result from the REAL verifier (mock Actions
+  // API), bound to the requested source commit when it is a real SHA and to
+  // the canonical commit otherwise (non-SHA inputs fail at the publication
+  // sequence's sourceCommit gate, exactly as before).
+  const handoff = await handoffFor(text, sourceCommit);
   return {
     store: new InMemoryClaimsReleaseStore(),
     input: {
@@ -102,66 +111,32 @@ function input(text: string, overrides?: { sourceCommit?: string }): { store: In
       sourceCommit,
       producer: { identity: "grave-snapshotter-cli", version: "1" },
       publishedAtUnixMs: 1_800_000_000_000,
-      // P125-01: canonical VALID evidence for this fixture (sourceSha bound
-      // to the sourceCommit override so non-SHA cases still reach and fail
-      // at the sourceCommit gate with its exact message).
-      trustedProducer: trustedEvidenceFor(text, sourceCommit),
-      // P125-01 (R1): the canonical VERIFIED handoff the publication binds
-      // every persisted provenance field to.
-      verifiedHandoff: handoffFor(text, sourceCommit),
+      // P125-01 (R1): the evidence is derived EXCLUSIVELY from the
+      // authentic handoff (field-for-field coherent with it).
+      trustedProducer: claimsTrustedProducerEvidenceFromHandoff(handoff),
+      // P125-01 (R1/R1-02): the sealed verifier-issued handoff the
+      // publication binds every persisted provenance field to.
+      verifiedHandoff: handoff,
       ...overrides,
     },
   };
 }
 
 /**
- * P125-01 (R1): the canonical VALID verified-handoff fixture for `text`
- * bound to `sourceCommit` — the shape `fetchVerifiedClaimsArtifact()`
- * returns on success; `trustedEvidenceFor` must stay field-for-field
- * coherent with it.
+ * P125-01 (R1/R1-02): the canonical AUTHENTIC verified-handoff fixture for
+ * `text` bound to `sourceCommit` — a sealed, verifier-issued result from
+ * the REAL `fetchVerifiedClaimsArtifact()` (controlled Actions-API mock),
+ * NOT a hand-crafted object: the publication's runtime authenticity gate
+ * refuses hand-crafted handoffs.
  */
-function handoffFor(text: string, sourceCommit: string): ClaimsProducerHandoffResult {
-  const bytes = Buffer.from(text, "utf8");
-  return {
-    bytes,
-    runHeadSha: sourceCommit,
-    artifactId: 9001,
-    artifactName: CLAIMS_PRODUCER_ARTIFACT_NAME,
-    artifactZipByteLength: bytes.byteLength + 64,
-    artifactSha256Hex: createHash("sha256").update(bytes).digest("hex"),
-    trustedProducer: {
-      repo: TRUSTED_CLAIMS_PRODUCER_REPO,
-      headRepo: TRUSTED_CLAIMS_PRODUCER_REPO,
-      branch: TRUSTED_CLAIMS_PRODUCER_BRANCH,
-      workflowPath: TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
-      workflowRef: "refs/heads/main",
-      workflowId: 433_697_378,
-      workflowName: TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
-      runId: 42,
-      sourceSha: sourceCommit,
-    },
-  };
+async function handoffFor(text: string, sourceCommit: string): Promise<ClaimsProducerHandoffResult> {
+  const bind = /^[0-9a-f]{40}$/.test(sourceCommit) ? sourceCommit : "a".repeat(40);
+  return verifiedHandoffForPublicationInput(Buffer.from(text, "utf8"), bind);
 }
 
-/** Canonical VALID evidence for fixture `text` bound to `sourceCommit`. */
-function trustedEvidenceFor(text: string, sourceCommit: string): ClaimsTrustedProducerEvidence {
-  const bytes = Buffer.from(text, "utf8");
-  return {
-    producerRepo: TRUSTED_CLAIMS_PRODUCER_REPO,
-    headRepo: TRUSTED_CLAIMS_PRODUCER_REPO,
-    branch: TRUSTED_CLAIMS_PRODUCER_BRANCH,
-    workflowPath: TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
-    workflowRef: "refs/heads/main",
-    workflowName: TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
-    workflowId: 433_697_378,
-    runId: 42,
-    sourceSha: sourceCommit,
-    artifactId: 9001,
-    artifactName: CLAIMS_PRODUCER_ARTIFACT_NAME,
-    artifactSha256: createHash("sha256").update(bytes).digest("hex"),
-    artifactByteLength: bytes.byteLength,
-    artifactZipByteLength: bytes.byteLength + 64,
-  };
+/** Evidence derived EXCLUSIVELY from the authentic handoff (P125-01 R1). */
+async function trustedEvidenceFor(text: string, sourceCommit: string): Promise<ClaimsTrustedProducerEvidence> {
+  return claimsTrustedProducerEvidenceFromHandoff(await handoffFor(text, sourceCommit));
 }
 
 describe("D4 review: strict u64 domain (publication rejection)", () => {
@@ -191,9 +166,9 @@ describe("D4 review: strict u64 domain (publication rejection)", () => {
       '{"format_version":2,"snapshot_slot":-5}',
       '{"format_version":2,"snapshot_slot":36893488147419103232}',
     ]) {
-      const { store } = input(text);
+      const { store } = await input(text);
       await assert.rejects(
-        runClaimsPublicationSequence({ store, input: input(text).input }),
+        runClaimsPublicationSequence({ store, input: (await input(text)).input }),
         (e: Error) => e instanceof ClaimsArtifactError || e instanceof ClaimsPublicationError,
       );
       assert.deepEqual(await store.listTags(), []);
@@ -209,9 +184,9 @@ describe("D4 review: strict u64 domain (publication rejection)", () => {
 describe("D4 review: source identity", () => {
   test('"notrack" (and any non-SHA) is refused BEFORE draft creation', async () => {
     for (const sourceCommit of ["notrack", "abc123", "A".repeat(40)]) {
-      const { store } = input(validArtifactText());
+      const { store } = await input(validArtifactText());
       await assert.rejects(
-        runClaimsPublicationSequence({ store, input: input(validArtifactText(), { sourceCommit }).input }),
+        runClaimsPublicationSequence({ store, input: (await input(validArtifactText(), { sourceCommit })).input }),
         (e: ClaimsPublicationError) => e.message.includes("40-hex Git commit SHA"),
         sourceCommit,
       );
@@ -221,7 +196,7 @@ describe("D4 review: source identity", () => {
   });
 
   test("a real 40-hex commit publishes", async () => {
-    const { store, input: inp } = input(validArtifactText());
+    const { store, input: inp } = await input(validArtifactText());
     const result = await runClaimsPublicationSequence({ store, input: inp });
     assert.ok(result.activatedTag);
   });
@@ -240,10 +215,10 @@ describe("D4 review: automatic post-activation rollback (fault injection)", () =
   }
 
   test("createTagObject fault AFTER publish: ref never moved, previous preserved", async () => {
-    const first = input(validArtifactText());
+    const first = await input(validArtifactText());
     const good = await runClaimsPublicationSequence(first);
     const refBefore = await first.store.stableRefSha();
-    const second = input(validArtifactText(), {});
+    const second = await input(validArtifactText(), {});
     const secondRun = { store: failingStore(second.store, "createTagObject"), input: { ...second.input, publishedAtUnixMs: 1_800_060_000_000 } };
     await assert.rejects(runClaimsPublicationSequence(secondRun), /injected fault/);
     assert.equal(await first.store.stableRefSha(), refBefore, "ref unchanged (never activated)");
@@ -254,7 +229,7 @@ describe("D4 review: automatic post-activation rollback (fault injection)", () =
     // First publication: ref moves at activate; a fault AT the ref move
     // itself is ambiguous — rollback deletes the (absent or partially
     // moved) ref and reports verified removal.
-    const run = input(validArtifactText());
+    const run = await input(validArtifactText());
     await assert.rejects(
       runClaimsPublicationSequence({ store: failingStore(run.store, "updateStableRef"), input: run.input }),
       /rollback (RESTORED the previous known-good pointer|removed THIS attempt's reference|left the stable reference ABSENT)/,
@@ -290,14 +265,14 @@ describe("D4 review: automatic post-activation rollback (fault injection)", () =
     // only AFTER this run, so the run's own verification reads untampered bytes.
     const good = await runClaimsPublicationSequence({
       store: t,
-      input: { ...input(validArtifactText()).input, publishedAtUnixMs: 1_800_000_000_000 },
+      input: { ...(await input(validArtifactText())).input, publishedAtUnixMs: 1_800_000_000_000 },
     });
     knownGoodTag = good.activatedTag!;
     const refBefore = await t.stableRefSha();
     void refBefore;
     // A second run whose final verification fails (tampered serving) →
     // rollback must restore the FIRST pointer.
-    const secondInput = { ...input(validArtifactText()).input, publishedAtUnixMs: 1_800_060_000_000 };
+    const secondInput = { ...(await input(validArtifactText())).input, publishedAtUnixMs: 1_800_060_000_000 };
     await assert.rejects(
       runClaimsPublicationSequence({ store: t, input: secondInput }),
       /rollback RESTORED/,
@@ -311,7 +286,7 @@ describe("D4 review: automatic post-activation rollback (fault injection)", () =
   });
 
   test("unrestorable rollback reports the explicit terminal unverified state", async () => {
-    const run = input(validArtifactText());
+    const run = await input(validArtifactText());
     // I-05: activation SUCCEEDS (the ref is this attempt's), then the
     // stable verification fails and the conditional DELETE itself faults —
     // the rollback cannot complete → terminal unverified.
@@ -344,7 +319,7 @@ describe("D4 review: automatic post-activation rollback (fault injection)", () =
   });
 
   test("I-05: activation never lands → rollback verifies ABSENCE, issues NO DELETE", async () => {
-    const run = input(validArtifactText());
+    const run = await input(validArtifactText());
     // The ref move itself faults: the stable ref never comes into being.
     // The rollback must verify the absence and treat it as absent — the
     // deleteStableRef fault is NEVER hit because no DELETE is issued.
@@ -478,7 +453,7 @@ describe("D4 review: GitHub adapter (controlled mock, no network)", () => {
     const store = new GitHubClaimsReleaseStore({ repo: "o/r", token: "tok3n-s3cret", fetchImpl: gh.fetchImpl });
     const result = await runClaimsPublicationSequence({
       store,
-      input: input(validArtifactText()).input,
+      input: (await input(validArtifactText())).input,
     });
     assert.ok(result.activatedTag);
     // The ref move happened (first-publication POST or atomic PATCH).
@@ -626,12 +601,12 @@ describe("Review round 2, finding 2: ownership-conditional rollback (concurrent 
 
   test("a ref moved by a concurrent publisher is NEVER clobbered by rollback — TERMINAL UNVERIFIED", async () => {
     // First publication by publisher A.
-    const a = input(validArtifactText());
+    const a = await input(validArtifactText());
     const good = await runClaimsPublicationSequence(a);
     const refBefore = await a.store.stableRefSha();
 
     // Publisher B publishes (moves the ref to ITS pointer).
-    const b = input(validArtifactText(), {});
+    const b = await input(validArtifactText(), {});
     const goodB = await runClaimsPublicationSequence({ store: a.store, input: { ...b.input, publishedAtUnixMs: 1_800_060_000_000 } });
     const refAfterB = await a.store.stableRefSha();
     assert.notEqual(refAfterB, refBefore, "B moved the ref");
@@ -650,7 +625,7 @@ describe("Review round 2, finding 2: ownership-conditional rollback (concurrent 
   });
 
   test("the sequence reports TERMINAL UNVERIFIED when the ref changed hands mid-attempt", async () => {
-    const run = input(validArtifactText());
+    const run = await input(validArtifactText());
     // The attempt activates fine, but by verify time the ref belongs to
     // someone else (concurrent move between activate and verify).
     class ConcurrentMove extends InMemoryClaimsReleaseStore {
@@ -692,7 +667,7 @@ describe("Review round 2, finding 2: ownership-conditional rollback (concurrent 
   });
 
   test("owned rollback still restores the previous pointer (unchanged good path)", async () => {
-    const first = input(validArtifactText());
+    const first = await input(validArtifactText());
     const good = await runClaimsPublicationSequence(first);
     // Inject a verify failure on the second attempt only.
     class FailOnceVerify extends InMemoryClaimsReleaseStore {
@@ -711,9 +686,9 @@ describe("Review round 2, finding 2: ownership-conditional rollback (concurrent 
       }
     }
     const t = new FailOnceVerify();
-    await runClaimsPublicationSequence({ store: t, input: { ...input(validArtifactText()).input, publishedAtUnixMs: 1_800_000_000_000 } });
+    await runClaimsPublicationSequence({ store: t, input: { ...(await input(validArtifactText())).input, publishedAtUnixMs: 1_800_000_000_000 } });
     await assert.rejects(
-      runClaimsPublicationSequence({ store: t, input: { ...input(validArtifactText()).input, publishedAtUnixMs: 1_800_060_000_000 } }),
+      runClaimsPublicationSequence({ store: t, input: { ...(await input(validArtifactText())).input, publishedAtUnixMs: 1_800_060_000_000 } }),
       /rollback RESTORED/,
     );
     const refSha = await t.stableRefSha();
@@ -943,7 +918,7 @@ describe("I-05: rollback safety against foreign stable-reference updates", () =>
   });
 
   test("5. previous ref absent + this attempt owns the activated ref: safe conditional deletion", async () => {
-    const run = input(validArtifactText());
+    const run = await input(validArtifactText());
     // First publication: activation lands (ref = ours), the stable verify
     // then fails → rollback deletes ONLY the owned ref.
     class VerifyFails extends InMemoryClaimsReleaseStore {
@@ -1001,7 +976,7 @@ describe("I-05: rollback safety against foreign stable-reference updates", () =>
   });
 
   test("7. uncertain ownership or failed read-back → TERMINAL UNVERIFIED without destructive action", async () => {
-    const run = input(validArtifactText());
+    const run = await input(validArtifactText());
     // (a) previous pointer known, ref GONE: ownership of the absence is
     // unverifiable → "unverified", zero destructive calls.
     const store = new InMemoryClaimsReleaseStore();

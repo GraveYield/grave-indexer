@@ -61,6 +61,7 @@ import {
   TRUSTED_CLAIMS_PRODUCER_BRANCH,
   TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
   TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
+  assertVerifierIssuedClaimsHandoff,
   type ClaimsProducerHandoffResult,
 } from "./claimsProducerHandoff.js";
 
@@ -516,6 +517,14 @@ export interface ClaimsPublicationInput {
    * the handoff-derived record itself — so a caller-supplied evidence
    * replacement, a CLI declaration, or an environment variable can never
    * reach the persisted provenance, even with syntactically valid values.
+   *
+   * P125-01 (R1-02): this MUST be the authentic, SEALED, verifier-issued
+   * object returned by `fetchVerifiedClaimsArtifact()`. Authenticity is
+   * enforced at RUNTIME via a module-private verifier-issued identity: a
+   * hand-constructed, spread-cloned, structured-cloned, or
+   * serialized/deserialized lookalike — no matter how complete — is refused
+   * before any publication side effect, and the sealed handoff cannot be
+   * mutated between verification and publication.
    */
   verifiedHandoff: ClaimsProducerHandoffResult;
 }
@@ -777,7 +786,28 @@ export async function runClaimsPublicationSequence(opts: {
 }): Promise<ClaimsSequenceResult> {
   const { store, input } = opts;
   const executed: ClaimsPublicationStep[] = [];
-  const artifactBytes = input.artifactBytes;
+
+  // ── P125-01 (R1-02): the verifier-issued handoff authenticity gate ──
+  // Runs FIRST — before even read-only store interaction, and long before
+  // the first publication write — and refuses with ZERO side effects:
+  //   * a hand-crafted, spread-cloned, structured-cloned, or
+  //     serialized/deserialized handoff that was never issued by the
+  //     verifier (`fetchVerifiedClaimsArtifact`),
+  //   * a verifier-issued handoff whose metadata immutability invariant
+  //     was violated, or
+  //   * a verifier-issued handoff whose exposed artifact bytes no longer
+  //     hash to the digest recorded at verification time.
+  assertVerifierIssuedClaimsHandoff(input.verifiedHandoff);
+
+  // P125-01 (R1-02): OWNED-BYTE SNAPSHOT at the trust boundary. Every
+  // later step of this sequence — claims-grade validation, digest,
+  // evidence binding, manifest, draft upload, read-back, release
+  // verification — refers to THIS defensive copy, taken once, here. No
+  // retained alias to the caller's buffer (including `verifiedHandoff.bytes`)
+  // can diverge the published bytes from the verified bytes after this
+  // point: mutating an alias has no effect on the bytes this sequence
+  // validates, digests, and uploads.
+  const artifactBytes = Uint8Array.from(input.artifactBytes);
 
   // D4 review: source identity is REQUIRED before any network write. A
   // publication that cannot name the exact commit it publishes from is

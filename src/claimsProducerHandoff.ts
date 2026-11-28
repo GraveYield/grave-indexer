@@ -225,6 +225,27 @@ export interface TrustedProducerEvidence {
   sourceSha: string;
 }
 
+/**
+ * The verified handoff result (I-06 + P125-01).
+ *
+ * P125-01 (R1-02): every instance returned by `fetchVerifiedClaimsArtifact()`
+ * is a VERIFIER-ISSUED, SEALED result — the top-level object and the nested
+ * `trustedProducer` provenance record are runtime-deep-frozen immediately
+ * after successful GitHub-authoritative verification, and the exact object
+ * is registered in a module-private verifier-issued identity set. Any other
+ * object (a forged lookalike, a spread/structured clone, a
+ * serialized/deserialized copy) is NOT verifier-issued and is refused at
+ * the publication boundary by `assertVerifierIssuedClaimsHandoff()` — no
+ * matter how faithfully its fields were copied.
+ *
+ * The `bytes` Uint8Array VIEW is deliberately not passed to Object.freeze()
+ * (freezing a non-empty typed array throws in Node.js); its ownership
+ * boundary is enforced by the frozen `artifactSha256Hex` digest plus the
+ * byte re-verification inside `assertVerifierIssuedClaimsHandoff()`, and
+ * the publication sequence snapshots its OWN defensive copy before any
+ * validation or write — so no retained alias can diverge the published
+ * bytes from the verified bytes.
+ */
 export interface ClaimsProducerHandoffResult {
   /** The verified artifact bytes (claims-grade, identity-checked). */
   bytes: Uint8Array;
@@ -426,10 +447,89 @@ interface ActionsArtifact {
   workflow_run?: { id?: unknown; head_sha?: unknown; head_branch?: unknown; workflow_id?: unknown } | null;
 }
 
+// ── P125-01 (R1-02): verifier-issued handoff identity ─────────────────────────
+
+/**
+ * The MODULE-PRIVATE registry of handoff results issued by THIS verifier.
+ * `fetchVerifiedClaimsArtifact()` registers exactly the sealed object it
+ * returns, immediately after deep-freezing it — and nothing else can ever
+ * register: the set is module-private and NO registration API is exported
+ * (there is no brand value, marker property, or exported constructor a
+ * caller could abuse to mint authenticity).
+ *
+ * A handoff that was cloned, spread, structured-cloned, or
+ * serialized/deserialized is a DIFFERENT object and is not in this set, so
+ * it cannot pass `assertVerifierIssuedClaimsHandoff()`. A WeakSet is used
+ * so issued results never leak.
+ */
+const VERIFIER_ISSUED_CLAIMS_HANDOFFS = new WeakSet<object>();
+
+/**
+ * P125-01 (R1-02): seal a freshly verified handoff result — deep-freeze the
+ * plain-data identity (top-level scalars + nested `trustedProducer` record)
+ * and register the exact object as verifier-issued. TypeScript `readonly`
+ * declarations alone are NOT runtime immutability; Object.freeze() makes
+ * any later property assignment throw in strict mode (ESM) and can never
+ * change the recorded identity. The artifact `bytes` typed-array VIEW is
+ * deliberately NOT frozen (Object.freeze on a non-empty typed array throws
+ * in Node.js); its integrity is anchored by the FROZEN `artifactSha256Hex`
+ * digest and re-verified at every publication boundary.
+ */
+function sealVerifiedClaimsHandoff(result: ClaimsProducerHandoffResult): ClaimsProducerHandoffResult {
+  Object.freeze(result.trustedProducer);
+  Object.freeze(result);
+  VERIFIER_ISSUED_CLAIMS_HANDOFFS.add(result);
+  return result;
+}
+
+/**
+ * P125-01 (R1-02): the publication-boundary authenticity gate. Throws
+ * unless `handoff` is the EXACT sealed, verifier-issued object returned by
+ * `fetchVerifiedClaimsArtifact()`, still carrying its immutability
+ * invariant, and whose exposed artifact bytes STILL hash to the digest
+ * recorded at verification time (post-verification byte mutation through
+ * any retained alias is refused here, before any publication side effect).
+ *
+ * This is enforced at runtime against a module-private verifier-issued
+ * identity — NOT against a public marker, boolean flag, symbol, or nominal
+ * type: callers cannot forge, clone, spread, structured-clone, or
+ * deserialize their way past this gate.
+ */
+export function assertVerifierIssuedClaimsHandoff(handoff: unknown): void {
+  if (typeof handoff !== "object" || handoff === null || Array.isArray(handoff)) {
+    throw new ClaimsProducerHandoffError(
+      "the publication input carries no verified handoff result — publication refuses without VERIFIED producer provenance (P125-01 R1-02)",
+    );
+  }
+  if (!VERIFIER_ISSUED_CLAIMS_HANDOFFS.has(handoff)) {
+    throw new ClaimsProducerHandoffError(
+      "the verified handoff is NOT verifier-issued: only the exact object returned by fetchVerifiedClaimsArtifact() may enter the publication path — forged, hand-constructed, cloned, spread, structured-cloned, or serialized/deserialized handoff objects are refused (P125-01 R1-02)",
+    );
+  }
+  const h = handoff as ClaimsProducerHandoffResult;
+  if (!Object.isFrozen(h) || !Object.isFrozen(h.trustedProducer)) {
+    throw new ClaimsProducerHandoffError(
+      "the verifier-issued handoff is no longer sealed (immutability invariant violated) — refusing (P125-01 R1-02)",
+    );
+  }
+  if (!(h.bytes instanceof Uint8Array)) {
+    throw new ClaimsProducerHandoffError(
+      "the verifier-issued handoff's artifact bytes are missing — refusing (P125-01 R1-02)",
+    );
+  }
+  const hex = createHash("sha256").update(h.bytes).digest("hex");
+  if (hex !== h.artifactSha256Hex) {
+    throw new ClaimsProducerHandoffError(
+      `the handoff's artifact bytes no longer match the digest recorded at verification time (sha256 ${hex} != verified ${h.artifactSha256Hex}) — post-verification byte mutation through a retained alias is refused (P125-01 R1-02)`,
+    );
+  }
+}
+
 /**
  * Resolve + verify the producer artifact for one publication — READ-ONLY
  * (GET requests only), fail-closed, token never logged. Every check here
- * happens BEFORE any publication side effect.
+ * happens BEFORE any publication side effect. The returned result is
+ * SEALED (deep-frozen) and verifier-issued (P125-01 R1-02) — see above.
  */
 export async function fetchVerifiedClaimsArtifact(opts: {
   token: string;
@@ -720,7 +820,10 @@ export async function fetchVerifiedClaimsArtifact(opts: {
   void verified;
   // (verifyClaimsArtifactBytes throws on schema/provenance/pool mismatch.)
 
-  return {
+  // P125-01 (R1-02): the result is SEALED (deep-frozen metadata) and
+  // registered as verifier-issued BEFORE it is ever exposed to a caller —
+  // the publication callback receives an immutable, authentic identity.
+  return sealVerifiedClaimsHandoff({
     bytes: entry.bytes,
     runHeadSha: run.head_sha,
     artifactId,
@@ -738,7 +841,7 @@ export async function fetchVerifiedClaimsArtifact(opts: {
       runId: e.producerRunId,
       sourceSha: run.head_sha,
     },
-  };
+  });
 }
 
 /**
@@ -759,5 +862,11 @@ export async function publishVerifiedProducerArtifact<T>(opts: {
   publish: (handoff: ClaimsProducerHandoffResult) => Promise<T>;
 }): Promise<T> {
   const handoff = await fetchVerifiedClaimsArtifact(opts);
+  // P125-01 (R1-02): the callback is invoked ONLY with the authentic,
+  // sealed, verifier-issued result (defense in depth — the result came
+  // straight from the verifier above, and the gate re-asserts the full
+  // authenticity + immutability + byte-identity invariant before the
+  // caller sees it).
+  assertVerifierIssuedClaimsHandoff(handoff);
   return opts.publish(handoff);
 }
