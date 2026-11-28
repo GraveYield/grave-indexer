@@ -56,6 +56,13 @@ import {
   verifyClaimsArtifactBytes,
   CLAIMS_ARTIFACT_FORMAT_VERSION,
 } from "./claimsArtifact.js";
+import {
+  TRUSTED_CLAIMS_PRODUCER_REPO,
+  TRUSTED_CLAIMS_PRODUCER_BRANCH,
+  TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
+  TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
+  type ClaimsProducerHandoffResult,
+} from "./claimsProducerHandoff.js";
 
 // ─── Namespaces ────────────────────────────────────────────────────────────
 
@@ -487,6 +494,151 @@ export interface ClaimsPublicationInput {
   producer: { identity: string; version: string };
   /** Wall-clock publication stamp (unix ms). */
   publishedAtUnixMs: number;
+  /**
+   * P125-01: the VERIFIED trusted-producer evidence from the validated
+   * handoff result (`fetchVerifiedClaimsArtifact`) — REQUIRED. The
+   * publication validates it against the consumer's trust pins, binds it
+   * to the exact source commit and the exact artifact bytes, and persists
+   * it VERBATIM in the immutable publication manifest. A missing,
+   * malformed, or self-inconsistent value (or one that disagrees with the
+   * pins / the request itself) prevents publication. Caller declarations,
+   * environment variables, and any other untrusted source are NOT valid
+   * substitutes — every persisted value must originate from the validated
+   * handoff.
+   */
+  trustedProducer: ClaimsTrustedProducerEvidence;
+}
+
+/**
+ * P125-01: the verified trusted-producer provenance the publication
+ * persists in the immutable manifest (asset `claims-artifact-manifest.json`).
+ * Produced exclusively by `claimsTrustedProducerEvidenceFromHandoff()` from
+ * a validated handoff result — never assembled from CLI arguments or env.
+ */
+export interface ClaimsTrustedProducerEvidence {
+  /** The run's repository identity (validated === the trusted producer repo). */
+  producerRepo: string;
+  /** The run's source (head) repository identity (validated — fork context rejected). */
+  headRepo: string;
+  /** The GitHub-authoritative branch the run executed against (validated === main). */
+  branch: string;
+  /** The immutable numeric workflow id (validated === the registry record id). */
+  workflowId: number;
+  /** The workflow file path (validated === the pinned path, run + registry). */
+  workflowPath: string;
+  /** The validated workflow-run path ref (refs/heads/main / main). */
+  workflowRef: string;
+  /** The GitHub-authoritative registry workflow name (validated === the pin). */
+  workflowName: string;
+  /** The producer Actions run id (validated + artifact run-binding). */
+  runId: number;
+  /** The exact producer source commit SHA (validated === the requested sourceCommit). */
+  sourceSha: string;
+  /** The Actions artifact database id the verified bytes were retrieved from. */
+  artifactId: number;
+  /** The artifact name (=== the pinned artifact name). */
+  artifactName: string;
+  /** sha256 over the VERIFIED artifact bytes (cross-checked at publication). */
+  artifactSha256: string;
+  /** Byte length of the VERIFIED artifact (cross-checked at publication). */
+  artifactByteLength: number;
+  /** Byte length of the downloaded artifact ZIP (the API-recorded size). */
+  artifactZipByteLength: number;
+}
+
+const HEX64_RE = /^[0-9a-f]{64}$/;
+
+/**
+ * P125-01: map a VALIDATED handoff result into the publication's
+ * trusted-producer evidence. This is the ONLY sanctioned constructor of
+ * `ClaimsTrustedProducerEvidence`: every value below originates from the
+ * handoff's GitHub-authoritative validation, never from a CLI declaration,
+ * environment variable, or caller-supplied replacement.
+ */
+export function claimsTrustedProducerEvidenceFromHandoff(handoff: ClaimsProducerHandoffResult): ClaimsTrustedProducerEvidence {
+  return {
+    producerRepo: handoff.trustedProducer.repo,
+    headRepo: handoff.trustedProducer.headRepo,
+    branch: handoff.trustedProducer.branch,
+    workflowId: handoff.trustedProducer.workflowId,
+    workflowPath: handoff.trustedProducer.workflowPath,
+    workflowRef: handoff.trustedProducer.workflowRef,
+    workflowName: handoff.trustedProducer.workflowName,
+    runId: handoff.trustedProducer.runId,
+    sourceSha: handoff.trustedProducer.sourceSha,
+    artifactId: handoff.artifactId,
+    artifactName: handoff.artifactName,
+    artifactSha256: handoff.artifactSha256Hex,
+    artifactByteLength: handoff.bytes.byteLength,
+    artifactZipByteLength: handoff.artifactZipByteLength,
+  };
+}
+
+/**
+ * P125-01: fail-closed validation of the trusted-producer evidence before
+ * ANY publication side effect. Checks the structure (missing/malformed →
+ * refuse), binds the evidence to the CONSUMER'S TRUST PINS (a caller- or
+ * env-supplied identity cannot substitute a different repository, branch,
+ * or workflow — the pinned values win), and binds the evidence to THIS
+ * publication (source commit + exact artifact bytes).
+ */
+export function validateClaimsTrustedProducerEvidence(
+  evidence: ClaimsTrustedProducerEvidence,
+  args: { sourceCommit: string; artifactSha256: string; artifactByteLength: number },
+): void {
+  const bad = (what: string): ClaimsPublicationError =>
+    new ClaimsPublicationError(
+      `trusted-producer evidence is missing or malformed: ${what} — publication refuses to proceed without VERIFIED producer provenance (P125-01)`,
+    );
+  if (typeof evidence !== "object" || evidence === null || Array.isArray(evidence)) {
+    throw bad("the evidence record itself is not an object");
+  }
+  const e = evidence as unknown as Record<string, unknown>;
+  // Structural checks — every field present, correctly typed, non-empty.
+  for (const key of ["producerRepo", "headRepo", "branch", "workflowPath", "workflowRef", "workflowName", "artifactName"] as const) {
+    if (typeof e[key] !== "string" || (e[key] as string).length === 0) throw bad(`${key} must be a non-empty string`);
+  }
+  for (const key of ["workflowId", "runId", "artifactId", "artifactByteLength", "artifactZipByteLength"] as const) {
+    const n = e[key];
+    if (typeof n !== "number" || !Number.isSafeInteger(n) || n <= 0) throw bad(`${key} must be a positive safe integer (got ${String(n)})`);
+  }
+  if (typeof e.sourceSha !== "string" || !/^[0-9a-f]{40}$/.test(e.sourceSha)) throw bad("sourceSha must be a 40-hex Git commit SHA");
+  if (typeof e.artifactSha256 !== "string" || !HEX64_RE.test(e.artifactSha256)) throw bad("artifactSha256 must be a 64-hex digest");
+  // Bind the evidence to the CONSUMER'S TRUST PINS. The pins are code
+  // constants — a caller-supplied or env-declared identity cannot override
+  // them here any more than in the handoff itself.
+  if (e.producerRepo !== TRUSTED_CLAIMS_PRODUCER_REPO) {
+    throw bad(`producerRepo ${JSON.stringify(e.producerRepo)} is not the trusted producer repository ${JSON.stringify(TRUSTED_CLAIMS_PRODUCER_REPO)}`);
+  }
+  if (e.headRepo !== TRUSTED_CLAIMS_PRODUCER_REPO) {
+    throw bad(`headRepo ${JSON.stringify(e.headRepo)} is not the trusted producer repository ${JSON.stringify(TRUSTED_CLAIMS_PRODUCER_REPO)}`);
+  }
+  if (e.branch !== TRUSTED_CLAIMS_PRODUCER_BRANCH) {
+    throw bad(`branch ${JSON.stringify(e.branch)} is not the trusted producer branch ${JSON.stringify(TRUSTED_CLAIMS_PRODUCER_BRANCH)}`);
+  }
+  if (e.workflowPath !== TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH) {
+    throw bad(`workflowPath ${JSON.stringify(e.workflowPath)} is not the pinned workflow path ${JSON.stringify(TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH)}`);
+  }
+  if (e.workflowName !== TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME) {
+    throw bad(`workflowName ${JSON.stringify(e.workflowName)} is not the pinned workflow name ${JSON.stringify(TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME)}`);
+  }
+  // Bind the evidence to THIS publication request.
+  if (e.sourceSha !== args.sourceCommit) {
+    throw new ClaimsPublicationError(
+      `trusted-producer evidence sourceSha ${e.sourceSha} does not match the publication sourceCommit ${args.sourceCommit} — provenance binding mismatch (P125-01)`,
+    );
+  }
+  // Bind the evidence to the EXACT artifact bytes being published.
+  if (e.artifactSha256 !== args.artifactSha256) {
+    throw new ClaimsPublicationError(
+      `trusted-producer evidence artifact digest ${e.artifactSha256} does not match the digest of the bytes being published ${args.artifactSha256} — ARTIFACT/EVIDENCE MISMATCH (P125-01)`,
+    );
+  }
+  if (e.artifactByteLength !== args.artifactByteLength) {
+    throw new ClaimsPublicationError(
+      `trusted-producer evidence artifact byte length ${e.artifactByteLength} does not match the bytes being published (${args.artifactByteLength}) — ARTIFACT/EVIDENCE MISMATCH (P125-01)`,
+    );
+  }
 }
 
 export interface ClaimsSequenceResult {
@@ -496,6 +648,8 @@ export interface ClaimsSequenceResult {
   /** The digest of the exact published artifact bytes. */
   artifactSha256: string;
   artifactByteLength: number;
+  /** P125-01: the validated trusted-producer evidence persisted in the manifest. */
+  trustedProducer: ClaimsTrustedProducerEvidence;
 }
 
 /** `claims-artifact-prod-<stamp>-<commit12>` from the publication stamp + commit. */
@@ -569,6 +723,13 @@ export async function runClaimsPublicationSequence(opts: {
     );
   }
 
+  // P125-01: the VERIFIED trusted-producer evidence is REQUIRED and is
+  // validated against the trust pins, the request's source commit, and the
+  // exact artifact bytes BEFORE any publication side effect (the first
+  // write is create-draft-release below). Missing, malformed,
+  // self-inconsistent, or pin-disagreeing evidence prevents publication
+  // with ZERO side effects.
+
   // Identify the previous last-known-good pointer FIRST (rollback ref).
   const previousRefSha = await store.stableRefSha();
   let previous: ClaimsSequenceResult["previous"] = null;
@@ -593,6 +754,17 @@ export async function runClaimsPublicationSequence(opts: {
   const artifactByteLength = artifactBytes.byteLength;
   executed.push("compute-digest");
 
+  // P125-01: validate the VERIFIED trusted-producer evidence now that the
+  // exact artifact digest is known — still BEFORE any publication side
+  // effect (draft creation below is the first write). Structural checks,
+  // trust-pin binding, source-commit binding, and artifact binding all
+  // fail closed here with ZERO side effects.
+  validateClaimsTrustedProducerEvidence(input.trustedProducer, {
+    sourceCommit: input.sourceCommit,
+    artifactSha256,
+    artifactByteLength,
+  });
+
   // The manifest records the immutable identity (verified against bytes).
   const manifest = {
     manifestSchema: "graveyield.claims-artifact-manifest.v1",
@@ -608,6 +780,12 @@ export async function runClaimsPublicationSequence(opts: {
       leafCount: verified.leafCount,
       producer: input.producer,
     },
+    // P125-01: the VERIFIED trusted-producer provenance, persisted VERBATIM
+    // in the immutable manifest. Every value originates from the validated
+    // handoff result (validated above against the trust pins, the source
+    // commit, and the exact artifact bytes) — never from CLI declarations
+    // or environment variables.
+    trustedProducer: input.trustedProducer,
     sourceCommit: input.sourceCommit,
     publishedAtUnixMs: input.publishedAtUnixMs,
   };
@@ -775,7 +953,7 @@ export async function runClaimsPublicationSequence(opts: {
     }
   }
 
-  return { executed, activatedTag: tag, previous, artifactSha256, artifactByteLength };
+  return { executed, activatedTag: tag, previous, artifactSha256, artifactByteLength, trustedProducer: input.trustedProducer };
 }
 
 /**

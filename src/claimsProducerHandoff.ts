@@ -199,11 +199,16 @@ export interface ClaimsProducerExpectations {
  * The GitHub-authoritative trusted-producer evidence the handoff
  * validated before accepting the artifact (P125-01): every value below
  * was read from GitHub API responses and bound to the pinned trust
- * anchors — it is the audit trail of WHO produced the artifact.
+ * anchors — it is the audit trail of WHO produced the artifact. The
+ * publication path persists this evidence VERBATIM in the immutable
+ * publication manifest — it must never be replaced by caller
+ * declarations, environment variables, or any other untrusted source.
  */
 export interface TrustedProducerEvidence {
-  /** The pinned producer repository the run was bound to. */
+  /** The pinned producer repository the run was bound to (run.repository.full_name). */
   repo: string;
+  /** The GitHub-authoritative source (head) repository (run.head_repository.full_name) — fork context was rejected. */
+  headRepo: string;
   /** The GitHub-authoritative head branch (=== the pinned trusted branch). */
   branch: string;
   /** The file part of the run's workflow path (=== the pinned path). */
@@ -212,6 +217,8 @@ export interface TrustedProducerEvidence {
   workflowRef: string;
   /** The immutable numeric workflow id (run.workflow_id === registry id). */
   workflowId: number;
+  /** The GitHub-authoritative registry workflow name (=== the pinned name). */
+  workflowName: string;
   /** The producer run id the artifact was bound to. */
   runId: number;
   /** The validated run head commit (=== expectations.sourceCommit). */
@@ -722,10 +729,12 @@ export async function fetchVerifiedClaimsArtifact(opts: {
     artifactSha256Hex: createHash("sha256").update(entry.bytes).digest("hex"),
     trustedProducer: {
       repo: TRUSTED_CLAIMS_PRODUCER_REPO,
+      headRepo: run.head_repository.full_name,
       branch: run.head_branch,
       workflowPath: runPath.file,
       workflowRef: runPath.ref,
       workflowId: run.workflow_id,
+      workflowName: workflow.name,
       runId: e.producerRunId,
       sourceSha: run.head_sha,
     },
@@ -736,13 +745,19 @@ export async function fetchVerifiedClaimsArtifact(opts: {
  * Composition boundary used by the publication CLI: handoff FIRST, then
  * publish. The publish callback runs ONLY when every handoff check has
  * passed — invalid artifacts cause ZERO publication side effects.
+ *
+ * P125-01 evidence propagation: the callback receives the TYPED handoff
+ * result — the verified bytes AND the GitHub-authoritative trusted-producer
+ * evidence — so the publication path can persist the provenance in its
+ * immutable record. Passing only raw bytes (the pre-remediation behavior)
+ * is a compile error: the evidence can no longer be silently discarded.
  */
 export async function publishVerifiedProducerArtifact<T>(opts: {
   token: string;
   expectations: ClaimsProducerExpectations;
   fetchImpl?: typeof fetch;
-  publish: (bytes: Uint8Array) => Promise<T>;
+  publish: (handoff: ClaimsProducerHandoffResult) => Promise<T>;
 }): Promise<T> {
   const handoff = await fetchVerifiedClaimsArtifact(opts);
-  return opts.publish(handoff.bytes);
+  return opts.publish(handoff);
 }

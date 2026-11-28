@@ -47,7 +47,15 @@ import {
   publishVerifiedProducerArtifact,
   readZipEntry,
   type ClaimsProducerExpectations,
+  type ClaimsProducerHandoffResult,
 } from "../src/claimsProducerHandoff.js";
+import {
+  claimsTrustedProducerEvidenceFromHandoff,
+  parseClaimsPointer,
+  runClaimsPublicationSequence,
+  CLAIMS_MANIFEST_ASSET_NAME,
+  InMemoryClaimsReleaseStore,
+} from "../src/claimsPublication.js";
 
 // ── fixture helpers (self-contained, mirrors claimsReview.test.ts) ──
 
@@ -425,10 +433,12 @@ describe("I-06: valid handoff (happy path, API-faithful fixtures)", () => {
     // run was bound to (audit evidence).
     assert.deepEqual(result.trustedProducer, {
       repo: REPO,
+      headRepo: REPO,
       branch: BRANCH,
       workflowPath: WORKFLOW_PATH,
       workflowRef: "refs/heads/main",
       workflowId: WORKFLOW_ID,
+      workflowName: WORKFLOW_NAME,
       runId: RUN_ID,
       sourceSha: COMMIT,
     });
@@ -864,14 +874,16 @@ describe("I-06: publish composition — invalid cases cause ZERO publication sid
     let publishCalls = 0;
     const zip = buildZip([{ name: CLAIMS_PRODUCER_ARTIFACT_NAME, data: Buffer.from(validArtifactText(), "utf8") }]);
 
-    // Happy path: the publisher receives exactly the verified bytes.
+    // Happy path: the publisher receives the TYPED handoff result (bytes + evidence).
     const good = mockGithub({ zip });
     const out = await publishVerifiedProducerArtifact({
       ...handoffArgs(),
       fetchImpl: good.fetchImpl,
-      publish: async (bytes) => {
+      publish: async (handoff) => {
         publishCalls += 1;
-        return Buffer.from(bytes).toString("utf8").length;
+        assert.equal(handoff.artifactId, 9001);
+        assert.equal(handoff.trustedProducer.runId, RUN_ID);
+        return Buffer.from(handoff.bytes).toString("utf8").length;
       },
     });
     assert.equal(publishCalls, 1);
@@ -924,5 +936,122 @@ describe("I-06: publish composition — invalid cases cause ZERO publication sid
         `handoff for ${c.label} performed GET requests only (no release/tag/ref writes)`,
       );
     }
+  });
+});
+
+// ── P125-01: evidence propagation through the publication composition ──────
+//
+// The REAL composition the publication CLI performs: the typed handoff
+// result flows into runClaimsPublicationSequence, the evidence is persisted
+// VERBATIM in the immutable manifest, and the stable pointer references the
+// publication containing it. A caller-supplied evidence replacement inside
+// the publish callback cannot override the verified evidence.
+
+describe("P125-01: evidence propagation through the publication composition", () => {
+  /** Exactly what the publication CLI's publish callback does. */
+  function composeCliStyle(
+    handoff: ClaimsProducerHandoffResult,
+    store: InMemoryClaimsReleaseStore,
+    evidenceOverride?: ReturnType<typeof claimsTrustedProducerEvidenceFromHandoff>,
+  ) {
+    return runClaimsPublicationSequence({
+      store,
+      input: {
+        artifactBytes: handoff.bytes,
+        sourceCommit: handoff.runHeadSha,
+        producer: { identity: "grave-snapshotter-cli", version: "composition-test" },
+        publishedAtUnixMs: 1_800_000_000_000,
+        trustedProducer: evidenceOverride ?? claimsTrustedProducerEvidenceFromHandoff(handoff),
+      },
+    });
+  }
+
+  test("the typed handoff result reaches the publish callback and the evidence persists into the immutable manifest", async () => {
+    const zip = buildZip([{ name: CLAIMS_PRODUCER_ARTIFACT_NAME, data: Buffer.from(validArtifactText(), "utf8") }]);
+    const { fetchImpl } = mockGithub({ zip });
+    const receivedBox: { handoff: ClaimsProducerHandoffResult | null } = { handoff: null };
+    const store = new InMemoryClaimsReleaseStore();
+    const result = await publishVerifiedProducerArtifact({
+      ...handoffArgs(),
+      fetchImpl,
+      publish: async (handoff) => {
+        receivedBox.handoff = handoff;
+        return composeCliStyle(handoff, store);
+      },
+    });
+    // The callback received the FULL typed result (bytes + evidence + metadata).
+    const received = receivedBox.handoff;
+    assert.ok(received !== null, "the publish callback must receive the typed handoff result");
+    assert.deepEqual(received.trustedProducer, {
+      repo: REPO,
+      headRepo: REPO,
+      branch: BRANCH,
+      workflowPath: WORKFLOW_PATH,
+      workflowRef: "refs/heads/main",
+      workflowId: WORKFLOW_ID,
+      workflowName: WORKFLOW_NAME,
+      runId: RUN_ID,
+      sourceSha: COMMIT,
+    });
+    assert.equal(received.artifactId, 9001);
+    assert.equal(received.artifactName, CLAIMS_PRODUCER_ARTIFACT_NAME);
+    assert.ok(received.artifactZipByteLength > 0);
+    assert.ok(Buffer.from(received.bytes).byteLength > 0);
+    // The verified evidence persisted VERBATIM into the immutable manifest.
+    const manifest = JSON.parse(
+      Buffer.from(await store.fetchAssetByTag(result.activatedTag!, CLAIMS_MANIFEST_ASSET_NAME)).toString("utf8"),
+    ) as Record<string, unknown>;
+    assert.deepEqual(manifest.trustedProducer, claimsTrustedProducerEvidenceFromHandoff(received));
+    // The stable pointer references the publication containing that evidence.
+    const refSha = await store.stableRefSha();
+    assert.ok(refSha);
+    const pointer = parseClaimsPointer((await store.fetchTagObject(refSha)).message);
+    assert.equal(pointer.versionedTag, result.activatedTag);
+    const manifestViaPointer = JSON.parse(
+      Buffer.from(await store.fetchAssetByTag(pointer.versionedTag, CLAIMS_MANIFEST_ASSET_NAME)).toString("utf8"),
+    ) as Record<string, unknown>;
+    assert.deepEqual(manifestViaPointer.trustedProducer, manifest.trustedProducer);
+  });
+
+  test("a caller-supplied evidence replacement inside the publish callback cannot override the verified evidence", async () => {
+    const zip = buildZip([{ name: CLAIMS_PRODUCER_ARTIFACT_NAME, data: Buffer.from(validArtifactText(), "utf8") }]);
+    const { fetchImpl } = mockGithub({ zip });
+    const store = new InMemoryClaimsReleaseStore();
+    await assert.rejects(
+      publishVerifiedProducerArtifact({
+        ...handoffArgs(),
+        fetchImpl,
+        publish: async (handoff) => {
+          const evidence = claimsTrustedProducerEvidenceFromHandoff(handoff);
+          // The caller (or an env-declared value) tries to substitute its
+          // own producer identity — the publication must refuse.
+          const forged = { ...evidence, producerRepo: "attacker/other-repo" };
+          return composeCliStyle(handoff, store, forged);
+        },
+      }),
+      (e: Error) => e.message.includes("producerRepo") && e.message.includes("P125-01"),
+    );
+    assert.deepEqual(await store.listTags(), [], "ZERO publication side effects (no draft/release)");
+    assert.equal(await store.stableRefSha(), null, "the stable pointer must be untouched");
+  });
+
+  test("a forged artifact digest in the evidence (bytes swapped inside the callback) cannot reach publication", async () => {
+    const zip = buildZip([{ name: CLAIMS_PRODUCER_ARTIFACT_NAME, data: Buffer.from(validArtifactText(), "utf8") }]);
+    const { fetchImpl } = mockGithub({ zip });
+    const store = new InMemoryClaimsReleaseStore();
+    await assert.rejects(
+      publishVerifiedProducerArtifact({
+        ...handoffArgs(),
+        fetchImpl,
+        publish: async (handoff) => {
+          const evidence = claimsTrustedProducerEvidenceFromHandoff(handoff);
+          const forged = { ...evidence, artifactSha256: "e".repeat(64) };
+          return composeCliStyle(handoff, store, forged);
+        },
+      }),
+      (e: Error) => e.message.includes("ARTIFACT/EVIDENCE MISMATCH") && e.message.includes("P125-01"),
+    );
+    assert.deepEqual(await store.listTags(), []);
+    assert.equal(await store.stableRefSha(), null);
   });
 });

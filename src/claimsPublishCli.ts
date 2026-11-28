@@ -43,7 +43,11 @@
 // a same-repo rehearsal). The two concerns are never swapped silently:
 
 import { GitHubClaimsReleaseStore } from "./claimsGitHubStore.js";
-import { runClaimsPublicationSequence, ClaimsPublicationError } from "./claimsPublication.js";
+import {
+  runClaimsPublicationSequence,
+  ClaimsPublicationError,
+  claimsTrustedProducerEvidenceFromHandoff,
+} from "./claimsPublication.js";
 import {
   CLAIMS_PRODUCER_ARTIFACT_NAME,
   DEFAULT_CLAIMS_PRODUCER_REPO,
@@ -168,23 +172,29 @@ async function main(): Promise<number> {
   }
 
   const store = new GitHubClaimsReleaseStore({ repo: args.repo, token });
+  // P125-01 evidence propagation: the publish callback receives the TYPED
+  // handoff result. The trusted-producer evidence persisted in the immutable
+  // manifest is derived EXCLUSIVELY from that validated result via
+  // `claimsTrustedProducerEvidenceFromHandoff()` — never from the CLI
+  // arguments, environment variables, or any other caller-supplied source.
   const result = await publishVerifiedProducerArtifact({
     token: producerToken,
     expectations,
-    publish: (artifactBytes) =>
+    publish: (handoff) =>
       runClaimsPublicationSequence({
         store,
         input: {
-          artifactBytes,
+          artifactBytes: handoff.bytes,
           sourceCommit: args.sourceCommit,
           producer: { identity: args.producerIdentity, version: args.producerVersion },
           publishedAtUnixMs: Date.now(),
+          trustedProducer: claimsTrustedProducerEvidenceFromHandoff(handoff),
         },
       }),
   });
   // Result JSON carries NO secret material (digests, tags, pointers only).
   process.stdout.write(
-    `${JSON.stringify({ ok: true, activatedTag: result.activatedTag, artifactSha256: result.artifactSha256, artifactByteLength: result.artifactByteLength, executed: result.executed })}\n`,
+    `${JSON.stringify({ ok: true, activatedTag: result.activatedTag, artifactSha256: result.artifactSha256, artifactByteLength: result.artifactByteLength, trustedProducer: result.trustedProducer, executed: result.executed })}\n`,
   );
   return 0;
 }

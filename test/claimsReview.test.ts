@@ -21,6 +21,7 @@ import {
   rollbackClaimsStableReference,
   buildClaimsPointer,
   type ClaimsReleaseStore,
+  type ClaimsTrustedProducerEvidence,
 } from "../src/claimsPublication.js";
 import { runClaimsPublicationSequence } from "../src/claimsPublication.js";
 import { GitHubClaimsReleaseStore, GitHubStoreError } from "../src/claimsGitHubStore.js";
@@ -92,15 +93,41 @@ function validArtifactText(opts?: { snapshotSlot?: string; totalSupply?: string;
 }
 
 function input(text: string, overrides?: { sourceCommit?: string }): { store: InMemoryClaimsReleaseStore; input: Parameters<typeof runClaimsPublicationSequence>[0]["input"] } {
+  const sourceCommit = overrides?.sourceCommit ?? "a".repeat(40);
   return {
     store: new InMemoryClaimsReleaseStore(),
     input: {
       artifactBytes: Buffer.from(text, "utf8"),
-      sourceCommit: "a".repeat(40),
+      sourceCommit,
       producer: { identity: "grave-snapshotter-cli", version: "1" },
       publishedAtUnixMs: 1_800_000_000_000,
+      // P125-01: canonical VALID evidence for this fixture (sourceSha bound
+      // to the sourceCommit override so non-SHA cases still reach and fail
+      // at the sourceCommit gate with its exact message).
+      trustedProducer: trustedEvidenceFor(text, sourceCommit),
       ...overrides,
     },
+  };
+}
+
+/** Canonical VALID evidence for fixture `text` bound to `sourceCommit`. */
+function trustedEvidenceFor(text: string, sourceCommit: string): ClaimsTrustedProducerEvidence {
+  const bytes = Buffer.from(text, "utf8");
+  return {
+    producerRepo: TRUSTED_CLAIMS_PRODUCER_REPO,
+    headRepo: TRUSTED_CLAIMS_PRODUCER_REPO,
+    branch: TRUSTED_CLAIMS_PRODUCER_BRANCH,
+    workflowPath: TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
+    workflowRef: "refs/heads/main",
+    workflowName: TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
+    workflowId: 433_697_378,
+    runId: 42,
+    sourceSha: sourceCommit,
+    artifactId: 9001,
+    artifactName: CLAIMS_PRODUCER_ARTIFACT_NAME,
+    artifactSha256: createHash("sha256").update(bytes).digest("hex"),
+    artifactByteLength: bytes.byteLength,
+    artifactZipByteLength: bytes.byteLength + 64,
   };
 }
 
@@ -418,7 +445,7 @@ describe("D4 review: GitHub adapter (controlled mock, no network)", () => {
     const store = new GitHubClaimsReleaseStore({ repo: "o/r", token: "tok3n-s3cret", fetchImpl: gh.fetchImpl });
     const result = await runClaimsPublicationSequence({
       store,
-      input: { artifactBytes: Buffer.from(validArtifactText(), "utf8"), sourceCommit: "a".repeat(40), producer: { identity: "grave-snapshotter-cli", version: "1" }, publishedAtUnixMs: 1_800_000_000_000 },
+      input: input(validArtifactText()).input,
     });
     assert.ok(result.activatedTag);
     // The ref move happened (first-publication POST or atomic PATCH).

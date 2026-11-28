@@ -64,7 +64,15 @@ import {
   ClaimsRollbackOutcomeError,
   type ClaimsPublicationInput,
   type RollbackAuditEvent,
+  type ClaimsTrustedProducerEvidence,
 } from "../src/claimsPublication.js";
+import {
+  CLAIMS_PRODUCER_ARTIFACT_NAME,
+  TRUSTED_CLAIMS_PRODUCER_REPO,
+  TRUSTED_CLAIMS_PRODUCER_BRANCH,
+  TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
+  TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
+} from "../src/claimsProducerHandoff.js";
 
 // ── fixture factory (independent; same semantics as claimsPublication.test) ──
 
@@ -190,12 +198,33 @@ function buildFixture(): Fixture {
 const COMMIT_1 = "b".repeat(40);
 const COMMIT_2 = "c".repeat(40);
 
+/** Canonical VALID evidence for fixture `f` bound to `sourceCommit` (P125-01). */
+function trustedEvidenceFor(f: Fixture, sourceCommit: string): ClaimsTrustedProducerEvidence {
+  return {
+    producerRepo: TRUSTED_CLAIMS_PRODUCER_REPO,
+    headRepo: TRUSTED_CLAIMS_PRODUCER_REPO,
+    branch: TRUSTED_CLAIMS_PRODUCER_BRANCH,
+    workflowPath: TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
+    workflowRef: "refs/heads/main",
+    workflowName: TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
+    workflowId: 433_697_378,
+    runId: 42,
+    sourceSha: sourceCommit,
+    artifactId: 9001,
+    artifactName: CLAIMS_PRODUCER_ARTIFACT_NAME,
+    artifactSha256: claimsSha256Hex(f.bytes),
+    artifactByteLength: f.bytes.byteLength,
+    artifactZipByteLength: f.bytes.byteLength + 64,
+  };
+}
+
 function publicationInput(f: Fixture, publishedAtUnixMs: number, sourceCommit = COMMIT_1): ClaimsPublicationInput {
   return {
     artifactBytes: f.bytes,
     sourceCommit,
     producer: { identity: "grave-snapshotter-cli", version: "test" },
     publishedAtUnixMs,
+    trustedProducer: trustedEvidenceFor(f, sourceCommit),
   };
 }
 

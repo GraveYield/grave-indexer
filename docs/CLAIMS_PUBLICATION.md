@@ -250,6 +250,34 @@ establishes, from GitHub-AUTHORITATIVE API responses only:
   plus the artifact id/name, its actual zip byte length, and the
   sha256 digest of the verified bytes.
 
+#### Evidence persistence through publication (P125-01)
+
+The verified evidence does NOT stop at the handoff boundary. The
+publication path propagates and persists it end to end:
+
+* `publishVerifiedProducerArtifact()` passes the TYPED handoff result —
+  the verified bytes AND the `trustedProducer` evidence — into the
+  publication callback. Passing only raw bytes (which silently discarded
+  the evidence) is a compile-time error now.
+* The publication CLI derives the evidence for the publication input
+  EXCLUSIVELY via `claimsTrustedProducerEvidenceFromHandoff(handoff)` —
+  never from CLI arguments, environment variables, or any other
+  caller-supplied source.
+* `runClaimsPublicationSequence()` validates the evidence fail-closed
+  BEFORE any publication side effect (the first write is draft
+  creation): structure, the consumer's trust pins (repository, branch,
+  workflow path + name — a caller/env-declared override cannot
+  substitute a different identity), the binding to the request's exact
+  `sourceCommit`, and the binding to the exact artifact bytes (digest +
+  byte length). Missing, malformed, self-inconsistent, or
+  pin-disagreeing evidence prevents publication with ZERO side effects.
+* The validated evidence is persisted VERBATIM as the `trustedProducer`
+  field of the immutable publication manifest
+  (`claims-artifact-manifest.json` asset on the versioned release) and
+  echoed in the sequence result and CLI output. The stable pointer
+  therefore references a publication whose manifest carries the verified
+  producer provenance; the pointer schema itself is unchanged.
+
 Caller-supplied values (`--producer-repo`, `--producer-workflow`,
 `producer_identity`) are DECLARATIONS, not trust inputs: each must equal
 the consumer's pinned constants or the handoff refuses before any
