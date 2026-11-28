@@ -32,6 +32,7 @@ import {
   TRUSTED_CLAIMS_PRODUCER_BRANCH,
   TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
   TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
+  type ClaimsProducerHandoffResult,
 } from "../src/claimsProducerHandoff.js";
 
 // ── shared fixture helpers (self-contained) ──
@@ -105,7 +106,39 @@ function input(text: string, overrides?: { sourceCommit?: string }): { store: In
       // to the sourceCommit override so non-SHA cases still reach and fail
       // at the sourceCommit gate with its exact message).
       trustedProducer: trustedEvidenceFor(text, sourceCommit),
+      // P125-01 (R1): the canonical VERIFIED handoff the publication binds
+      // every persisted provenance field to.
+      verifiedHandoff: handoffFor(text, sourceCommit),
       ...overrides,
+    },
+  };
+}
+
+/**
+ * P125-01 (R1): the canonical VALID verified-handoff fixture for `text`
+ * bound to `sourceCommit` — the shape `fetchVerifiedClaimsArtifact()`
+ * returns on success; `trustedEvidenceFor` must stay field-for-field
+ * coherent with it.
+ */
+function handoffFor(text: string, sourceCommit: string): ClaimsProducerHandoffResult {
+  const bytes = Buffer.from(text, "utf8");
+  return {
+    bytes,
+    runHeadSha: sourceCommit,
+    artifactId: 9001,
+    artifactName: CLAIMS_PRODUCER_ARTIFACT_NAME,
+    artifactZipByteLength: bytes.byteLength + 64,
+    artifactSha256Hex: createHash("sha256").update(bytes).digest("hex"),
+    trustedProducer: {
+      repo: TRUSTED_CLAIMS_PRODUCER_REPO,
+      headRepo: TRUSTED_CLAIMS_PRODUCER_REPO,
+      branch: TRUSTED_CLAIMS_PRODUCER_BRANCH,
+      workflowPath: TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
+      workflowRef: "refs/heads/main",
+      workflowId: 433_697_378,
+      workflowName: TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
+      runId: 42,
+      sourceSha: sourceCommit,
     },
   };
 }

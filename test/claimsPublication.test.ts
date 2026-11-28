@@ -41,6 +41,7 @@ import {
 import {
   buildClaimsPointer,
   claimsSha256Hex,
+  claimsTrustedProducerEvidenceFromHandoff,
   claimsVersionedTag,
   parseClaimsPointer,
   rollbackClaimsStableReference,
@@ -62,6 +63,7 @@ import {
   TRUSTED_CLAIMS_PRODUCER_BRANCH,
   TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
   TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
+  type ClaimsProducerHandoffResult,
 } from "../src/claimsProducerHandoff.js";
 
 // ── Fixture factory (independent of the fleet-core one; same semantics) ──
@@ -330,9 +332,37 @@ describe("claimsArtifact verification (publication gate)", () => {
 const DEFAULT_PUBLICATION_COMMIT = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /**
- * P125-01: the canonical VALID evidence fixture — mirrors exactly what
- * `claimsTrustedProducerEvidenceFromHandoff()` produces for a validated
- * handoff of fixture `f` against `sourceCommit`.
+ * P125-01 (R1): the canonical VALID verified-handoff fixture for `f` bound
+ * to `sourceCommit` — exactly the shape `fetchVerifiedClaimsArtifact()`
+ * returns on success, so the publication's field-for-field handoff binding
+ * is exercised against a faithful fixture.
+ */
+function handoffFor(f: Fixture, sourceCommit: string = DEFAULT_PUBLICATION_COMMIT): ClaimsProducerHandoffResult {
+  return {
+    bytes: f.bytes,
+    runHeadSha: sourceCommit,
+    artifactId: 9001,
+    artifactName: CLAIMS_PRODUCER_ARTIFACT_NAME,
+    artifactZipByteLength: f.bytes.byteLength + 64,
+    artifactSha256Hex: claimsSha256Hex(f.bytes),
+    trustedProducer: {
+      repo: TRUSTED_CLAIMS_PRODUCER_REPO,
+      headRepo: TRUSTED_CLAIMS_PRODUCER_REPO,
+      branch: TRUSTED_CLAIMS_PRODUCER_BRANCH,
+      workflowPath: TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
+      workflowRef: "refs/heads/main",
+      workflowId: 433_697_378,
+      workflowName: TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
+      runId: 42,
+      sourceSha: sourceCommit,
+    },
+  };
+}
+
+/**
+ * P125-01: the canonical VALID evidence fixture — exactly what
+ * `claimsTrustedProducerEvidenceFromHandoff()` produces for the canonical
+ * verified handoff of fixture `f` against `sourceCommit`.
  */
 function trustedEvidence(
   f: Fixture,
@@ -340,20 +370,7 @@ function trustedEvidence(
   overrides?: Partial<ClaimsTrustedProducerEvidence>,
 ): ClaimsTrustedProducerEvidence {
   return {
-    producerRepo: TRUSTED_CLAIMS_PRODUCER_REPO,
-    headRepo: TRUSTED_CLAIMS_PRODUCER_REPO,
-    branch: TRUSTED_CLAIMS_PRODUCER_BRANCH,
-    workflowPath: TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
-    workflowRef: "refs/heads/main",
-    workflowName: TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
-    workflowId: 433_697_378,
-    runId: 42,
-    sourceSha: sourceCommit,
-    artifactId: 9001,
-    artifactName: CLAIMS_PRODUCER_ARTIFACT_NAME,
-    artifactSha256: claimsSha256Hex(f.bytes),
-    artifactByteLength: f.bytes.byteLength,
-    artifactZipByteLength: f.bytes.byteLength + 64,
+    ...claimsTrustedProducerEvidenceFromHandoff(handoffFor(f, sourceCommit)),
     ...overrides,
   };
 }
@@ -366,6 +383,10 @@ function publicationInput(f: Fixture, overrides?: Partial<ClaimsPublicationInput
     producer: { identity: "grave-snapshotter-cli", version: "protocol-main-9bb2208" },
     publishedAtUnixMs: 1_800_000_000_000,
     trustedProducer: trustedEvidence(f, sourceCommit, overrides?.trustedProducer as Partial<ClaimsTrustedProducerEvidence> | undefined),
+    // P125-01 (R1): the canonical VERIFIED handoff the publication binds
+    // every persisted provenance field to (unpatched — a tampered evidence
+    // object must be rejected against it).
+    verifiedHandoff: handoffFor(f, sourceCommit),
     ...overrides,
   };
 }
@@ -659,14 +680,77 @@ describe("P125-01: trusted-producer evidence persists through the publication", 
   test("the handoff-derived evidence mapping reproduces the handoff result exactly", () => {
     const f = buildFixture();
     const evidence = trustedEvidence(f);
-    // Structural validation accepts the canonical evidence.
+    // Structural + pin + artifact validation accepts the canonical evidence
+    // bound to the canonical verified handoff.
     assert.doesNotThrow(() =>
-      validateClaimsTrustedProducerEvidence(evidence, {
+      validateClaimsTrustedProducerEvidence(evidence, handoffFor(f), {
         sourceCommit: DEFAULT_PUBLICATION_COMMIT,
         artifactSha256: claimsSha256Hex(f.bytes),
         artifactByteLength: f.bytes.byteLength,
       }),
     );
+  });
+
+  test("R1: a pin-passing, structurally valid evidence that disagrees with the verified handoff on ANY provenance field is rejected", () => {
+    const f = buildFixture();
+    // Each value passes the structural checks AND the consumer trust pins
+    // AND the artifact binding — only the field-for-field binding to the
+    // ORIGINAL verified handoff result catches it (fields the pins and the
+    // artifact binding do not individually cover).
+    const cases: Array<{ label: string; patch: Partial<ClaimsTrustedProducerEvidence> }> = [
+      { label: "workflowRef (run path ref)", patch: { workflowRef: "refs/heads/feature" } },
+      { label: "workflowId (registry identity)", patch: { workflowId: 433_697_379 } },
+      { label: "runId (producer run)", patch: { runId: 43 } },
+      { label: "artifactId (Actions artifact db id)", patch: { artifactId: 9002 } },
+      { label: "artifactName", patch: { artifactName: "claims-artifact-lookalike.json" } },
+      { label: "artifactZipByteLength (API-recorded zip size)", patch: { artifactZipByteLength: 999_999 } },
+    ];
+    for (const c of cases) {
+      assert.throws(
+        () => validateClaimsTrustedProducerEvidence(trustedEvidence(f, DEFAULT_PUBLICATION_COMMIT, c.patch), handoffFor(f), {
+          sourceCommit: DEFAULT_PUBLICATION_COMMIT,
+          artifactSha256: claimsSha256Hex(f.bytes),
+          artifactByteLength: f.bytes.byteLength,
+        }),
+        (e: ClaimsPublicationError) => e.message.includes("verified handoff") && e.message.includes("P125-01"),
+        `case must be caught by the handoff binding: ${c.label}`,
+      );
+    }
+  });
+
+  test("R1: evidence carrying an unexpected (extra) field is rejected", () => {
+    const f = buildFixture();
+    const evidence = { ...trustedEvidence(f), callerInjectedField: "surprise" } as unknown as ClaimsTrustedProducerEvidence;
+    assert.throws(
+      () => validateClaimsTrustedProducerEvidence(evidence, handoffFor(f), {
+        sourceCommit: DEFAULT_PUBLICATION_COMMIT,
+        artifactSha256: claimsSha256Hex(f.bytes),
+        artifactByteLength: f.bytes.byteLength,
+      }),
+      (e: ClaimsPublicationError) => e.message.includes("unexpected evidence field") && e.message.includes("callerInjectedField"),
+    );
+  });
+
+  test("R1: a valid verified handoff publishes and every persisted provenance field matches the verified handoff exactly", async () => {
+    const f = buildFixture();
+    const store = new InMemoryClaimsReleaseStore();
+    const result = await runClaimsPublicationSequence({ store, input: publicationInput(f) });
+    const handoff = handoffFor(f);
+    const expected = claimsTrustedProducerEvidenceFromHandoff(handoff);
+    // The persisted manifest record is the handoff-derived one, field-for-field.
+    const manifest = JSON.parse(
+      Buffer.from(await store.fetchAssetByTag(result.activatedTag!, CLAIMS_MANIFEST_ASSET_NAME)).toString("utf8"),
+    ) as Record<string, unknown>;
+    assert.deepEqual(manifest.trustedProducer, expected);
+    for (const [key, value] of Object.entries(expected)) {
+      assert.deepEqual(
+        (manifest.trustedProducer as unknown as Record<string, unknown>)[key],
+        value,
+        `persisted field ${key} must match the verified handoff`,
+      );
+    }
+    // The sequence result echoes the same handoff-derived record.
+    assert.deepEqual(result.trustedProducer, expected);
   });
 
   test("missing evidence prevents publication with ZERO side effects", async () => {
@@ -696,6 +780,12 @@ describe("P125-01: trusted-producer evidence persists through the publication", 
       { label: "caller-supplied branch override", patch: { branch: "feature/untrusted" } },
       { label: "caller-supplied workflow path override", patch: { workflowPath: ".github/workflows/lookalike.yml" } },
       { label: "caller-supplied workflow name override", patch: { workflowName: "renamed-producer" } },
+      { label: "caller-supplied workflowRef override", patch: { workflowRef: "refs/heads/feature" } },
+      { label: "caller-supplied workflowId override", patch: { workflowId: 433_697_379 } },
+      { label: "caller-supplied runId override", patch: { runId: 43 } },
+      { label: "caller-supplied artifactId override", patch: { artifactId: 9002 } },
+      { label: "caller-supplied artifactName override", patch: { artifactName: "claims-artifact-lookalike.json" } },
+      { label: "caller-supplied zip byte-length override", patch: { artifactZipByteLength: 999_999 } },
       { label: "workflow id not a positive safe integer", patch: { workflowId: 0 } },
       { label: "run id not a positive safe integer", patch: { runId: -1 } },
       { label: "artifact id not a positive safe integer", patch: { artifactId: 0 } },

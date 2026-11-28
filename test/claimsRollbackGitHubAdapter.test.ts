@@ -72,6 +72,7 @@ import {
   TRUSTED_CLAIMS_PRODUCER_BRANCH,
   TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
   TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
+  type ClaimsProducerHandoffResult,
 } from "../src/claimsProducerHandoff.js";
 
 // ── fixture factory (independent; same semantics as claimsPublication.test) ──
@@ -198,6 +199,33 @@ function buildFixture(): Fixture {
 const COMMIT_1 = "b".repeat(40);
 const COMMIT_2 = "c".repeat(40);
 
+/**
+ * P125-01 (R1): the canonical VALID verified-handoff fixture for `f` bound
+ * to `sourceCommit` — the shape `fetchVerifiedClaimsArtifact()` returns on
+ * success; `trustedEvidenceFor` must stay field-for-field coherent with it.
+ */
+function handoffFor(f: Fixture, sourceCommit: string): ClaimsProducerHandoffResult {
+  return {
+    bytes: f.bytes,
+    runHeadSha: sourceCommit,
+    artifactId: 9001,
+    artifactName: CLAIMS_PRODUCER_ARTIFACT_NAME,
+    artifactZipByteLength: f.bytes.byteLength + 64,
+    artifactSha256Hex: claimsSha256Hex(f.bytes),
+    trustedProducer: {
+      repo: TRUSTED_CLAIMS_PRODUCER_REPO,
+      headRepo: TRUSTED_CLAIMS_PRODUCER_REPO,
+      branch: TRUSTED_CLAIMS_PRODUCER_BRANCH,
+      workflowPath: TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
+      workflowRef: "refs/heads/main",
+      workflowId: 433_697_378,
+      workflowName: TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
+      runId: 42,
+      sourceSha: sourceCommit,
+    },
+  };
+}
+
 /** Canonical VALID evidence for fixture `f` bound to `sourceCommit` (P125-01). */
 function trustedEvidenceFor(f: Fixture, sourceCommit: string): ClaimsTrustedProducerEvidence {
   return {
@@ -225,6 +253,9 @@ function publicationInput(f: Fixture, publishedAtUnixMs: number, sourceCommit = 
     producer: { identity: "grave-snapshotter-cli", version: "test" },
     publishedAtUnixMs,
     trustedProducer: trustedEvidenceFor(f, sourceCommit),
+    // P125-01 (R1): the canonical VERIFIED handoff the publication binds
+    // every persisted provenance field to.
+    verifiedHandoff: handoffFor(f, sourceCommit),
   };
 }
 

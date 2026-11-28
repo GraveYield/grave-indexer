@@ -277,6 +277,20 @@ publication path propagates and persists it end to end:
   echoed in the sequence result and CLI output. The stable pointer
   therefore references a publication whose manifest carries the verified
   producer provenance; the pointer schema itself is unchanged.
+* **Provenance trust boundary (P125-01 R1):** the publication input
+  carries the ORIGINAL verified handoff result (`verifiedHandoff`)
+  alongside the evidence record, and
+  `validateClaimsTrustedProducerEvidence()` binds EVERY persisted
+  provenance field field-for-field to
+  `claimsTrustedProducerEvidenceFromHandoff(verifiedHandoff)` —
+  including `workflowRef`, `workflowId`, `runId`, `artifactId`,
+  `artifactName`, and `artifactZipByteLength`, which the trust pins and
+  the artifact binding do not individually cover. An evidence record
+  with an unexpected (extra) field is rejected, never silently dropped.
+  The immutable manifest persists the handoff-DERIVED record itself, so
+  a syntactically valid, pin-passing caller-supplied replacement can
+  never reach the persisted provenance. All of this is validated before
+  any publication side effect.
 
 Caller-supplied values (`--producer-repo`, `--producer-workflow`,
 `producer_identity`) are DECLARATIONS, not trust inputs: each must equal

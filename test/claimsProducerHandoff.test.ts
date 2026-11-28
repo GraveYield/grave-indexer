@@ -962,6 +962,9 @@ describe("P125-01: evidence propagation through the publication composition", ()
         producer: { identity: "grave-snapshotter-cli", version: "composition-test" },
         publishedAtUnixMs: 1_800_000_000_000,
         trustedProducer: evidenceOverride ?? claimsTrustedProducerEvidenceFromHandoff(handoff),
+        // P125-01 (R1): the CLI passes the SAME verified handoff result as
+        // the sole source of truth for the persisted provenance.
+        verifiedHandoff: handoff,
       },
     });
   }
@@ -1053,5 +1056,45 @@ describe("P125-01: evidence propagation through the publication composition", ()
     );
     assert.deepEqual(await store.listTags(), []);
     assert.equal(await store.stableRefSha(), null);
+  });
+
+  test("R1: every persisted provenance field is bound to the verified handoff — a syntactically valid, pin-passing evidence replacement inside the publish callback is refused", async () => {
+    // Each patch passes the structural checks AND the consumer trust pins
+    // AND the artifact binding — only the field-for-field binding to the
+    // ORIGINAL verified handoff result catches it. Each case must fail
+    // closed with ZERO publication side effects.
+    const cases: Array<{ label: string; patch: Record<string, unknown> }> = [
+      { label: "workflowRef", patch: { workflowRef: "refs/heads/feature" } },
+      { label: "workflowId", patch: { workflowId: 433697379 } },
+      { label: "runId", patch: { runId: 43 } },
+      { label: "artifactId", patch: { artifactId: 9002 } },
+      { label: "artifactName", patch: { artifactName: "claims-artifact-lookalike.json" } },
+      { label: "artifactZipByteLength", patch: { artifactZipByteLength: 999999 } },
+      { label: "unexpected extra field", patch: { callerInjectedField: "surprise" } },
+    ];
+    for (const c of cases) {
+      const zip = buildZip([{ name: CLAIMS_PRODUCER_ARTIFACT_NAME, data: Buffer.from(validArtifactText(), "utf8") }]);
+      const { fetchImpl } = mockGithub({ zip });
+      const store = new InMemoryClaimsReleaseStore();
+      await assert.rejects(
+        publishVerifiedProducerArtifact({
+          ...handoffArgs(),
+          fetchImpl,
+          publish: async (handoff) => {
+            const evidence = claimsTrustedProducerEvidenceFromHandoff(handoff);
+            const forged = { ...evidence, ...c.patch } as ReturnType<typeof claimsTrustedProducerEvidenceFromHandoff>;
+            return composeCliStyle(handoff, store, forged);
+          },
+        }),
+        (e: Error) =>
+          e.message.includes("P125-01") &&
+          (c.label === "unexpected extra field"
+            ? e.message.includes("unexpected evidence field")
+            : e.message.includes("verified handoff")),
+        `case must fail closed at the handoff binding: ${c.label}`,
+      );
+      assert.deepEqual(await store.listTags(), [], `ZERO side effects (no draft/release) for: ${c.label}`);
+      assert.equal(await store.stableRefSha(), null, `ZERO side effects (pointer untouched) for: ${c.label}`);
+    }
   });
 });

@@ -507,6 +507,17 @@ export interface ClaimsPublicationInput {
    * handoff.
    */
   trustedProducer: ClaimsTrustedProducerEvidence;
+  /**
+   * P125-01 (R1): the ORIGINAL verified handoff result from
+   * `fetchVerifiedClaimsArtifact()` — the sole source of truth for every
+   * persisted provenance field. The publication accepts `trustedProducer`
+   * above ONLY when it matches `claimsTrustedProducerEvidenceFromHandoff(
+   * verifiedHandoff)` field-for-field, and the immutable manifest persists
+   * the handoff-derived record itself — so a caller-supplied evidence
+   * replacement, a CLI declaration, or an environment variable can never
+   * reach the persisted provenance, even with syntactically valid values.
+   */
+  verifiedHandoff: ClaimsProducerHandoffResult;
 }
 
 /**
@@ -575,15 +586,47 @@ export function claimsTrustedProducerEvidenceFromHandoff(handoff: ClaimsProducer
 }
 
 /**
- * P125-01: fail-closed validation of the trusted-producer evidence before
- * ANY publication side effect. Checks the structure (missing/malformed →
- * refuse), binds the evidence to the CONSUMER'S TRUST PINS (a caller- or
- * env-supplied identity cannot substitute a different repository, branch,
- * or workflow — the pinned values win), and binds the evidence to THIS
- * publication (source commit + exact artifact bytes).
+ * P125-01 (R1): every persisted provenance field. The evidence record must
+ * carry EXACTLY these fields — an unexpected field is rejected, and every
+ * one of them is bound field-for-field to the ORIGINAL verified handoff
+ * result (`claimsTrustedProducerEvidenceFromHandoff(verifiedHandoff)`).
+ */
+const TRUSTED_PRODUCER_EVIDENCE_KEYS = [
+  "producerRepo",
+  "headRepo",
+  "branch",
+  "workflowId",
+  "workflowPath",
+  "workflowRef",
+  "workflowName",
+  "runId",
+  "sourceSha",
+  "artifactId",
+  "artifactName",
+  "artifactSha256",
+  "artifactByteLength",
+  "artifactZipByteLength",
+] as const;
+
+/**
+ * P125-01 (R1): fail-closed validation of the trusted-producer evidence
+ * before ANY publication side effect. Checks the structure (missing/
+ * malformed → refuse), binds the evidence to the CONSUMER'S TRUST PINS (a
+ * caller- or env-supplied identity cannot substitute a different
+ * repository, branch, or workflow — the pinned values win), binds the
+ * evidence to THIS publication (source commit + exact artifact bytes), and
+ * — the R1 trust boundary — binds EVERY persisted provenance field
+ * field-for-field to the ORIGINAL verified handoff result. A
+ * syntactically valid, pin-passing caller replacement that disagrees with
+ * the verified handoff on ANY field (including workflowRef, workflowId,
+ * runId, artifactId, artifactName, artifactZipByteLength — which the pins
+ * and the artifact binding do not cover) is rejected, as is an evidence
+ * record carrying unexpected fields. The verified handoff result is the
+ * sole source of truth for the persisted provenance.
  */
 export function validateClaimsTrustedProducerEvidence(
   evidence: ClaimsTrustedProducerEvidence,
+  verifiedHandoff: ClaimsProducerHandoffResult,
   args: { sourceCommit: string; artifactSha256: string; artifactByteLength: number },
 ): void {
   const bad = (what: string): ClaimsPublicationError =>
@@ -638,6 +681,28 @@ export function validateClaimsTrustedProducerEvidence(
     throw new ClaimsPublicationError(
       `trusted-producer evidence artifact byte length ${e.artifactByteLength} does not match the bytes being published (${args.artifactByteLength}) — ARTIFACT/EVIDENCE MISMATCH (P125-01)`,
     );
+  }
+  // R1: the evidence must carry EXACTLY the canonical provenance fields —
+  // an unexpected (extra) field is rejected, never silently dropped.
+  for (const key of Object.keys(evidence)) {
+    if (!(TRUSTED_PRODUCER_EVIDENCE_KEYS as readonly string[]).includes(key)) {
+      throw bad(`unexpected evidence field ${JSON.stringify(key)} — the provenance record must carry exactly the verified handoff fields`);
+    }
+  }
+  // R1: bind EVERY persisted provenance field to the ORIGINAL verified
+  // handoff result. The verified handoff is the sole source of truth: a
+  // caller-supplied evidence object that passes the structural checks, the
+  // pins, and the artifact binding but disagrees with the verified handoff
+  // on ANY field is refused — including fields the pins and the artifact
+  // binding do not individually cover (workflowRef, workflowId, runId,
+  // artifactId, artifactName, artifactZipByteLength).
+  const expected = claimsTrustedProducerEvidenceFromHandoff(verifiedHandoff);
+  for (const key of TRUSTED_PRODUCER_EVIDENCE_KEYS) {
+    if (e[key] !== expected[key]) {
+      throw bad(
+        `${key} ${JSON.stringify(e[key])} does not match the verified handoff result ${JSON.stringify(expected[key])} — every persisted provenance field must come from the ORIGINAL verified handoff`,
+      );
+    }
   }
 }
 
@@ -754,16 +819,21 @@ export async function runClaimsPublicationSequence(opts: {
   const artifactByteLength = artifactBytes.byteLength;
   executed.push("compute-digest");
 
-  // P125-01: validate the VERIFIED trusted-producer evidence now that the
-  // exact artifact digest is known — still BEFORE any publication side
+  // P125-01 (R1): validate the VERIFIED trusted-producer evidence now that
+  // the exact artifact digest is known — still BEFORE any publication side
   // effect (draft creation below is the first write). Structural checks,
-  // trust-pin binding, source-commit binding, and artifact binding all
-  // fail closed here with ZERO side effects.
-  validateClaimsTrustedProducerEvidence(input.trustedProducer, {
+  // trust-pin binding, source-commit binding, artifact binding, and the
+  // field-for-field binding of EVERY provenance field to the ORIGINAL
+  // verified handoff result all fail closed here with ZERO side effects.
+  validateClaimsTrustedProducerEvidence(input.trustedProducer, input.verifiedHandoff, {
     sourceCommit: input.sourceCommit,
     artifactSha256,
     artifactByteLength,
   });
+  // R1: the record persisted in the immutable manifest is derived from the
+  // VERIFIED handoff result itself — never from the caller-passed evidence
+  // object (which is only accepted when it matches this record exactly).
+  const persistedEvidence = claimsTrustedProducerEvidenceFromHandoff(input.verifiedHandoff);
 
   // The manifest records the immutable identity (verified against bytes).
   const manifest = {
@@ -780,12 +850,13 @@ export async function runClaimsPublicationSequence(opts: {
       leafCount: verified.leafCount,
       producer: input.producer,
     },
-    // P125-01: the VERIFIED trusted-producer provenance, persisted VERBATIM
-    // in the immutable manifest. Every value originates from the validated
-    // handoff result (validated above against the trust pins, the source
-    // commit, and the exact artifact bytes) — never from CLI declarations
-    // or environment variables.
-    trustedProducer: input.trustedProducer,
+    // P125-01 (R1): the VERIFIED trusted-producer provenance, persisted
+    // VERBATIM from the verified handoff result. Every value originates
+    // from the validated handoff (validated above against the trust pins,
+    // the source commit, the exact artifact bytes, and — field-for-field —
+    // the verified handoff result itself) — never from CLI declarations,
+    // environment variables, or a caller-supplied evidence replacement.
+    trustedProducer: persistedEvidence,
     sourceCommit: input.sourceCommit,
     publishedAtUnixMs: input.publishedAtUnixMs,
   };
@@ -953,7 +1024,7 @@ export async function runClaimsPublicationSequence(opts: {
     }
   }
 
-  return { executed, activatedTag: tag, previous, artifactSha256, artifactByteLength, trustedProducer: input.trustedProducer };
+  return { executed, activatedTag: tag, previous, artifactSha256, artifactByteLength, trustedProducer: persistedEvidence };
 }
 
 /**

@@ -172,11 +172,13 @@ async function main(): Promise<number> {
   }
 
   const store = new GitHubClaimsReleaseStore({ repo: args.repo, token });
-  // P125-01 evidence propagation: the publish callback receives the TYPED
-  // handoff result. The trusted-producer evidence persisted in the immutable
-  // manifest is derived EXCLUSIVELY from that validated result via
-  // `claimsTrustedProducerEvidenceFromHandoff()` — never from the CLI
+  // P125-01 evidence propagation (R1): the publish callback receives the
+  // TYPED handoff result. The trusted-producer evidence persisted in the
+  // immutable manifest is derived EXCLUSIVELY from that validated result
+  // via `claimsTrustedProducerEvidenceFromHandoff()` — never from the CLI
   // arguments, environment variables, or any other caller-supplied source.
+  // The same handoff result is passed as `verifiedHandoff`, the sole source
+  // of truth the publication binds every persisted provenance field to.
   const result = await publishVerifiedProducerArtifact({
     token: producerToken,
     expectations,
@@ -189,6 +191,7 @@ async function main(): Promise<number> {
           producer: { identity: args.producerIdentity, version: args.producerVersion },
           publishedAtUnixMs: Date.now(),
           trustedProducer: claimsTrustedProducerEvidenceFromHandoff(handoff),
+          verifiedHandoff: handoff,
         },
       }),
   });
