@@ -398,6 +398,70 @@ interactions, and the pinned identity still permits the full valid
 publication path with the pin persisted in pointer and manifest). The
 CLI's pinned-identity validation is retained as defense in depth.
 
+#### Owned, immutable producer metadata — the TOCTOU closure (P125-01 R1-05)
+
+The R1-04 gate validated ONE property read of the caller-supplied
+`input.producer` but the manifest and the stable pointer were still
+built from the ORIGINAL caller-controlled object — every later read
+(including `JSON.stringify` of the manifest and pointer) re-invoked
+caller-controlled behavior. An accessor-backed `identity` could pass the
+validation read and serialize a different, never-validated identity; an
+accessor-backed `version` could mutate `identity` in between — a
+time-of-check/time-of-use gap. R1-05 closes it: the sequence now derives
+an OWNED, FROZEN record from the validated metadata
+(`ownPinnedProducerMetadata()` in `src/claimsPublication.ts`) and uses
+that exact record for the manifest, the stable pointer, and every later
+serialization — the caller's object is NEVER read again.
+
+The input boundary (validated BEFORE any store interaction, so invalid
+metadata still costs ZERO side effects):
+
+1. Plain object only (no arrays, primitives, or null).
+2. Prototype exactly `Object.prototype` — class instances,
+   `Object.create`-derived records, and other exotic prototypes are
+   refused outright (they may carry inherited accessors).
+3. EXACT own-key set via `Reflect.ownKeys` — including non-enumerable
+   properties and symbols; anything beyond `identity` + `version` is
+   refused.
+4. ACCESSOR REJECTION WITHOUT INVOCATION — properties are inspected
+   through `Object.getOwnPropertyDescriptor`; any getter/setter is
+   refused before it can run, and incomplete or non-enumerable
+   descriptors are refused too.
+5. SINGLE-READ CAPTURE — the captured value is `descriptor.value`: the
+   value validated IS the value persisted. For a genuine object that is
+   the stored property value; for a hostile Proxy whose `get` trap lies
+   about its own descriptor, the descriptor's value is still the ONLY
+   value captured, validated, and persisted — validation and use are the
+   same read, so there is no second read to race. HONEST LIMIT: a Proxy
+   can fabricate its descriptors and ordinary reflection cannot reliably
+   identify one — the boundary does NOT claim proxy detection; it
+   guarantees that the value validated is the exact value persisted
+   (single-read capture semantics), plus the engine's own proxy
+   invariants as an additional constraint on what a descriptor trap can
+   report.
+6. Value validation — identity must equal the pinned
+   `PINNED_CLAIMS_PRODUCER_IDENTITY`; version must satisfy the existing
+   non-empty-string contract (no new versioning policy).
+7. OWNERSHIP — the returned record is newly allocated from primitive
+   strings and frozen. Runtime immutability comes from OWNERSHIP (no
+   alias to the caller's object is retained) plus `Object.freeze` — never
+   from a TypeScript type, a `readonly` annotation, a shallow copy, or a
+   caller-provided frozen object.
+
+Adversarially regression-tested (test/claimsPublication.test.ts,
+"P125-01 (R1-05)" battery): accessor-backed `identity` and `version`
+(including the version-getter-mutates-identity attack) are rejected
+without ever invoking the accessor; inherited, class-based, extra-keyed,
+symbol-keyed, non-enumerable, and non-string records are refused with
+zero store interactions; a lying Proxy `get` trap cannot persist a
+never-validated identity; fabricated complete descriptors are validated
+as captured values (a foreign value is pinned-rejected) and incomplete
+descriptors are refused; mid-sequence and post-validation mutations of
+the caller object cannot change the persisted provenance; a
+caller-provided frozen object is accepted as input without being relied
+upon; and a valid ordinary record still completes the full sequence with
+manifest and pointer carrying the SAME owned record.
+
 #### What code enforces vs. what GitHub repository controls must enforce
 
 Code-enforced (this repository): repository, branch, workflow path +

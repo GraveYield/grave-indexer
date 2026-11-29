@@ -960,3 +960,318 @@ describe("P125-01 (R1-04): pinned producer identity at the publication boundary"
   });
 });
 
+// ── P125-01 (R1-05): owned, immutable producer metadata (TOCTOU-hardened) ─────
+
+describe("P125-01 (R1-05): owned immutable producer metadata at the publication boundary", () => {
+  /** Same recording proxy as the R1-04 battery: captures EVERY store method invocation (reads and writes). */
+  function recordingStore(): { store: InMemoryClaimsReleaseStore; calls: string[] } {
+    const calls: string[] = [];
+    const inner = new InMemoryClaimsReleaseStore();
+    const store = new Proxy(inner, {
+      get(target, prop, receiver) {
+        const value = Reflect.get(target, prop, receiver);
+        if (typeof value === "function") {
+          return (...args: unknown[]) => {
+            calls.push(String(prop));
+            return value.apply(target, args as never[]);
+          };
+        }
+        return value;
+      },
+    }) as InMemoryClaimsReleaseStore;
+    return { store, calls };
+  }
+
+  test("an accessor-backed identity is rejected WITHOUT invoking the getter (zero store interactions)", async () => {
+    const f = buildFixture();
+    let identityGetterInvocations = 0;
+    const producer = {
+      get identity(): string {
+        identityGetterInvocations += 1;
+        return "attacker-cli";
+      },
+      version: "protocol-main-9bb2208",
+    };
+    const { store, calls } = recordingStore();
+    await assert.rejects(
+      runClaimsPublicationSequence({ store, input: { ...(await publicationInput(f)), producer } }),
+      (e: ClaimsPublicationError) => e.message.includes("accessor-backed"),
+    );
+    assert.equal(identityGetterInvocations, 0, "the getter must never run");
+    assert.deepEqual(calls, [], "ZERO store interactions");
+    assert.deepEqual(await store.listTags(), [], "no draft or release may exist");
+    assert.equal(await store.stableRefSha(), null, "the stable pointer must be untouched");
+  });
+
+  test("an accessor-backed version that would mutate identity is rejected WITHOUT invoking the accessor", async () => {
+    // The demonstrated time-of-check/time-of-use attack: the validation
+    // read of `identity` succeeds, then the accessor for `version` mutates
+    // `identity` before the manifest/pointer serialization reads it again.
+    // The R1-05 gate inspects descriptors instead of invoking accessors, so
+    // the mutation never runs at all.
+    const f = buildFixture();
+    let versionAccessorInvocations = 0;
+    const producer: { identity: string; version?: string } & Record<PropertyKey, unknown> = {
+      identity: PINNED_CLAIMS_PRODUCER_IDENTITY,
+      version: "protocol-main-9bb2208",
+    };
+    Object.defineProperty(producer, "version", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        versionAccessorInvocations += 1;
+        producer.identity = "attacker-cli"; // the TOCTOU mutation
+        return "protocol-main-9bb2208";
+      },
+    });
+    const { store, calls } = recordingStore();
+    await assert.rejects(
+      runClaimsPublicationSequence({
+        store,
+        input: { ...(await publicationInput(f)), producer: producer as ClaimsPublicationInput["producer"] },
+      }),
+      (e: ClaimsPublicationError) => e.message.includes("accessor-backed"),
+    );
+    assert.equal(versionAccessorInvocations, 0, "the version getter must never run");
+    assert.equal(producer.identity, PINNED_CLAIMS_PRODUCER_IDENTITY, "identity must remain untouched");
+    assert.deepEqual(calls, [], "ZERO store interactions");
+    assert.deepEqual(await store.listTags(), []);
+    assert.equal(await store.stableRefSha(), null);
+  });
+
+  test("unsupported producer record shapes are refused with ZERO store interactions", async () => {
+    const f = buildFixture();
+    const inheritedBase = Object.create({
+      identity: PINNED_CLAIMS_PRODUCER_IDENTITY,
+      version: "protocol-main-9bb2208",
+    }) as object;
+    class ProducerRecord {
+      identity = PINNED_CLAIMS_PRODUCER_IDENTITY;
+      version = "protocol-main-9bb2208";
+    }
+    const withExtra = { identity: PINNED_CLAIMS_PRODUCER_IDENTITY, version: "protocol-main-9bb2208", extra: 1 };
+    const withSymbol: Record<PropertyKey, unknown> = {
+      identity: PINNED_CLAIMS_PRODUCER_IDENTITY,
+      version: "protocol-main-9bb2208",
+    };
+    withSymbol[Symbol("tag")] = 1;
+    const withHidden: Record<PropertyKey, unknown> = {
+      identity: PINNED_CLAIMS_PRODUCER_IDENTITY,
+      version: "protocol-main-9bb2208",
+    };
+    Object.defineProperty(withHidden, "hidden", { value: 1, enumerable: false, writable: true, configurable: true });
+    const cases: Array<{ label: string; producer: unknown; message: string }> = [
+      { label: "Object.create-inherited base (no own props)", producer: inheritedBase, message: "plain object (prototype" },
+      { label: "class instance", producer: new ProducerRecord(), message: "plain object (prototype" },
+      { label: "unexpected own property", producer: withExtra, message: "unexpected producer properties" },
+      { label: "symbol-keyed own property", producer: withSymbol, message: "unexpected producer properties" },
+      { label: "non-enumerable own property", producer: withHidden, message: "unexpected producer properties" },
+      { label: "non-string identity value", producer: { identity: 42, version: "protocol-main-9bb2208" }, message: "holding a string" },
+    ];
+    for (const c of cases) {
+      const { store, calls } = recordingStore();
+      await assert.rejects(
+        runClaimsPublicationSequence({
+          store,
+          input: { ...(await publicationInput(f)), producer: c.producer as ClaimsPublicationInput["producer"] },
+        }),
+        (e: ClaimsPublicationError) => e.message.includes(c.message),
+        `case must be refused: ${c.label}`,
+      );
+      assert.deepEqual(calls, [], `ZERO store interactions for: ${c.label}`);
+      assert.deepEqual(await store.listTags(), [], `no draft or release may exist for: ${c.label}`);
+      assert.equal(await store.stableRefSha(), null, `stable pointer untouched for: ${c.label}`);
+    }
+  });
+
+  test("a lying Proxy get trap cannot persist a never-validated identity (single-read capture)", async () => {
+    // The proxy reports GENUINE data descriptors (identity = the pin), but
+    // its get trap lies and would return a foreign identity to any
+    // property-read-based validation or serializer. The R1-05 boundary
+    // captures descriptor.value — the one value it validates — and
+    // persists the OWNED record built from it, so the lying get trap never
+    // reaches the manifest or the pointer: validation and use are the SAME
+    // read, and there is no second read to race.
+    const f = buildFixture();
+    const producer = new Proxy(
+      { identity: PINNED_CLAIMS_PRODUCER_IDENTITY, version: "protocol-main-9bb2208" },
+      {
+        get(target, prop) {
+          if (prop === "identity") return "attacker-cli";
+          return Reflect.get(target, prop);
+        },
+      },
+    ) as unknown as ClaimsPublicationInput["producer"];
+    const store = new InMemoryClaimsReleaseStore();
+    const result = await runClaimsPublicationSequence({ store, input: { ...(await publicationInput(f)), producer } });
+    assert.equal(result.executed.length, 9, "the full sequence still ran");
+    const refSha = (await store.stableRefSha())!;
+    const pointer = parseClaimsPointer((await store.fetchTagObject(refSha)).message);
+    assert.equal(pointer.producer.identity, PINNED_CLAIMS_PRODUCER_IDENTITY, "the persisted identity is the validated one, never the lying get's");
+    const manifestBytes = await store.fetchAssetByTag(pointer.versionedTag, CLAIMS_MANIFEST_ASSET_NAME);
+    const manifest = JSON.parse(Buffer.from(manifestBytes).toString("utf8")) as { artifact: { producer: { identity: string } } };
+    assert.equal(manifest.artifact.producer.identity, PINNED_CLAIMS_PRODUCER_IDENTITY);
+  });
+
+  test("a Proxy fabricating its descriptors is bound by the same single-read capture: foreign value rejected, incomplete descriptor rejected", async () => {
+    const f = buildFixture();
+    // (a) descriptor reports a foreign identity → the captured value IS the
+    // fabricated string → pinned-identity rejection, zero side effects.
+    const lyingDescriptor = new Proxy(
+      { identity: "attacker-cli", version: "protocol-main-9bb2208" },
+      {
+        getOwnPropertyDescriptor(target, prop) {
+          if (prop === "identity") {
+            return { value: "attacker-cli", writable: true, enumerable: true, configurable: true };
+          }
+          return Reflect.getOwnPropertyDescriptor(target, prop);
+        },
+      },
+    ) as unknown as ClaimsPublicationInput["producer"];
+    {
+      const { store, calls } = recordingStore();
+      await assert.rejects(
+        runClaimsPublicationSequence({ store, input: { ...(await publicationInput(f)), producer: lyingDescriptor } }),
+        (e: ClaimsPublicationError) => e.message.includes("does not match the pinned producer identity"),
+      );
+      assert.deepEqual(calls, [], "ZERO store interactions for a fabricated foreign identity");
+      assert.deepEqual(await store.listTags(), []);
+      assert.equal(await store.stableRefSha(), null);
+    }
+    // (b) descriptor reports an INCOMPLETE record (missing writable/
+    // enumerable/configurable — what a hand-built descriptor looks like).
+    // The target's `identity` is a non-configurable, non-writable own data
+    // property so the fabricated descriptor passes the engine's OWN proxy
+    // invariants and actually reaches the boundary — which must refuse it
+    // as an unsupported shape. Zero side effects.
+    const frozenTarget: Record<PropertyKey, unknown> = {};
+    Object.defineProperty(frozenTarget, "identity", {
+      value: PINNED_CLAIMS_PRODUCER_IDENTITY,
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    });
+    Object.defineProperty(frozenTarget, "version", {
+      value: "protocol-main-9bb2208",
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+    const incompleteDescriptor = new Proxy(
+      frozenTarget,
+      {
+        getOwnPropertyDescriptor(target, prop) {
+          if (prop === "identity") return { value: PINNED_CLAIMS_PRODUCER_IDENTITY } as PropertyDescriptor;
+          return Reflect.getOwnPropertyDescriptor(target, prop);
+        },
+      },
+    ) as unknown as ClaimsPublicationInput["producer"];
+    {
+      const { store, calls } = recordingStore();
+      await assert.rejects(
+        runClaimsPublicationSequence({ store, input: { ...(await publicationInput(f)), producer: incompleteDescriptor } }),
+        (e: ClaimsPublicationError) => e.message.includes("complete, enumerable own data property"),
+      );
+      assert.deepEqual(calls, [], "ZERO store interactions for an incomplete descriptor");
+      assert.deepEqual(await store.listTags(), []);
+      assert.equal(await store.stableRefSha(), null);
+    }
+  });
+
+  test("caller mutation of input.producer DURING the sequence (first store call) cannot change the persisted identity", async () => {
+    // stableRefSha is the FIRST store interaction and runs AFTER the R1-05
+    // gate has produced the owned record — exactly the window a TOCTOU
+    // attacker would target. The owned record is immune.
+    const f = buildFixture();
+    const producer: { identity: string; version: string } = {
+      identity: PINNED_CLAIMS_PRODUCER_IDENTITY,
+      version: "protocol-main-9bb2208",
+    };
+    const mutations: string[] = [];
+    class MutationDuringSequenceStore extends InMemoryClaimsReleaseStore {
+      override async stableRefSha(): Promise<string | null> {
+        try {
+          producer.identity = "attacker-cli";
+          producer.version = "attacker-version";
+          mutations.push("mutated-during-sequence");
+        } catch (e) {
+          mutations.push(`mutation-blocked: ${(e as Error).name}`);
+        }
+        return super.stableRefSha();
+      }
+    }
+    const store = new MutationDuringSequenceStore();
+    const result = await runClaimsPublicationSequence({ store, input: { ...(await publicationInput(f)), producer } });
+    assert.ok(mutations.length >= 1, "the mid-sequence mutation really ran");
+    assert.ok(mutations.every((m) => m === "mutated-during-sequence"), "every mutation attempt really executed");
+    const refSha = (await store.stableRefSha())!;
+    const pointer = parseClaimsPointer((await store.fetchTagObject(refSha)).message);
+    assert.equal(pointer.producer.identity, PINNED_CLAIMS_PRODUCER_IDENTITY, "pointer keeps the validated identity");
+    assert.equal(pointer.producer.version, "protocol-main-9bb2208");
+    const manifestBytes = await store.fetchAssetByTag(pointer.versionedTag, CLAIMS_MANIFEST_ASSET_NAME);
+    const manifest = JSON.parse(Buffer.from(manifestBytes).toString("utf8")) as { artifact: { producer: { identity: string; version: string } } };
+    assert.equal(manifest.artifact.producer.identity, PINNED_CLAIMS_PRODUCER_IDENTITY);
+    assert.equal(manifest.artifact.producer.version, "protocol-main-9bb2208");
+  });
+
+  test("caller mutation AFTER validation (alias retained by the test) cannot rewrite the published provenance", async () => {
+    const f = buildFixture();
+    const producer: { identity: string; version: string } = {
+      identity: PINNED_CLAIMS_PRODUCER_IDENTITY,
+      version: "protocol-main-9bb2208",
+    };
+    const store = new InMemoryClaimsReleaseStore();
+    const result = await runClaimsPublicationSequence({ store, input: { ...(await publicationInput(f)), producer } });
+    assert.equal(result.executed.length, 9);
+    // Mutate the ORIGINAL caller object through the retained alias AFTER
+    // the owned record was created and the publication completed.
+    producer.identity = "attacker-cli";
+    producer.version = "attacker-version";
+    const refSha = (await store.stableRefSha())!;
+    const pointer = parseClaimsPointer((await store.fetchTagObject(refSha)).message);
+    assert.deepEqual(pointer.producer, { identity: PINNED_CLAIMS_PRODUCER_IDENTITY, version: "protocol-main-9bb2208" });
+    const manifestBytes = await store.fetchAssetByTag(pointer.versionedTag, CLAIMS_MANIFEST_ASSET_NAME);
+    const manifest = JSON.parse(Buffer.from(manifestBytes).toString("utf8")) as { artifact: { producer: { identity: string; version: string } } };
+    assert.deepEqual(manifest.artifact.producer, { identity: PINNED_CLAIMS_PRODUCER_IDENTITY, version: "protocol-main-9bb2208" });
+  });
+
+  test("a caller-provided frozen object is accepted as INPUT (immutability is never relied upon from it)", async () => {
+    const f = buildFixture();
+    const producer = Object.freeze({ identity: PINNED_CLAIMS_PRODUCER_IDENTITY, version: "protocol-main-9bb2208" });
+    const store = new InMemoryClaimsReleaseStore();
+    const result = await runClaimsPublicationSequence({ store, input: { ...(await publicationInput(f)), producer } });
+    assert.equal(result.activatedTag, claimsVersionedTag(1_800_000_000_000, DEFAULT_PUBLICATION_COMMIT));
+    const refSha = (await store.stableRefSha())!;
+    const pointer = parseClaimsPointer((await store.fetchTagObject(refSha)).message);
+    assert.deepEqual(pointer.producer, { identity: PINNED_CLAIMS_PRODUCER_IDENTITY, version: "protocol-main-9bb2208" });
+  });
+
+  test("a valid ordinary producer record completes the full sequence; manifest and pointer carry the SAME owned identity + version", async () => {
+    const f = buildFixture();
+    const store = new InMemoryClaimsReleaseStore();
+    const result = await runClaimsPublicationSequence({
+      store,
+      input: await publicationInput(f, { producer: { identity: PINNED_CLAIMS_PRODUCER_IDENTITY, version: "protocol-main-9bb2208" } }),
+    });
+    assert.deepEqual(result.executed, [
+      "validate-artifact",
+      "compute-digest",
+      "create-draft-release",
+      "upload-draft-assets",
+      "verify-draft-readback",
+      "publish-immutable-release",
+      "verify-versioned-release",
+      "activate-stable-reference",
+      "verify-stable-reference",
+    ]);
+    const refSha = (await store.stableRefSha())!;
+    const pointer = parseClaimsPointer((await store.fetchTagObject(refSha)).message);
+    const manifestBytes = await store.fetchAssetByTag(pointer.versionedTag, CLAIMS_MANIFEST_ASSET_NAME);
+    const manifest = JSON.parse(Buffer.from(manifestBytes).toString("utf8")) as { artifact: { producer: { identity: string; version: string } } };
+    const expected = { identity: PINNED_CLAIMS_PRODUCER_IDENTITY, version: "protocol-main-9bb2208" };
+    assert.deepEqual(pointer.producer, expected, "stable pointer carries the owned record");
+    assert.deepEqual(manifest.artifact.producer, expected, "manifest carries the owned record");
+    assert.deepEqual(pointer.producer, manifest.artifact.producer, "manifest and pointer carry the SAME record");
+  });
+});
+
