@@ -60,6 +60,7 @@ import {
   type ClaimsPublicationInput,
 } from "../src/claimsPublication.js";
 import { validFixtureArtifactBytes, verifierFixtureEnv } from "./verifiedHandoffFixture.js";
+import { passingRevalidationGate } from "./revalidationTestGate.js";
 
 // ── shared helpers ──────────────────────────────────────────────────────────
 
@@ -114,6 +115,7 @@ function cliCompositionInput(handoff: ClaimsProducerHandoffResult, artifactBytes
     publishedAtUnixMs: 1_800_000_000_000,
     trustedProducer: claimsTrustedProducerEvidenceFromHandoff(handoff),
     verifiedHandoff: handoff,
+    revalidation: passingRevalidationGate(),
   };
 }
 

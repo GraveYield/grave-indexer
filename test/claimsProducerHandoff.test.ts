@@ -57,6 +57,7 @@ import {
   type ClaimsProducerHandoffResult,
 } from "../src/claimsProducerHandoff.js";
 import { fetchVerifiedClaimsArtifactViaTestHarness } from "./claimsHandoffTestHarness.js";
+import { passingRevalidationGate } from "./revalidationTestGate.js";
 import {
   claimsTrustedProducerEvidenceFromHandoff,
   parseClaimsPointer,
@@ -977,6 +978,7 @@ describe("P125-01: evidence propagation through the publication composition", ()
         // P125-01 (R1): the CLI passes the SAME verified handoff result as
         // the sole source of truth for the persisted provenance.
         verifiedHandoff: handoff,
+        revalidation: passingRevalidationGate(),
       },
     });
   }

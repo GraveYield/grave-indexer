@@ -84,6 +84,7 @@ import {
 } from "../src/claimsProducerHandoff.js";
 import { claimsTrustedProducerEvidenceFromHandoff } from "../src/claimsPublication.js";
 import { verifiedHandoffForPublicationInput } from "./verifiedHandoffFixture.js";
+import { passingRevalidationGate } from "./revalidationTestGate.js";
 
 // ── fixture factory (independent; same semantics as claimsPublication.test) ──
 
@@ -235,6 +236,7 @@ async function publicationInput(f: Fixture, publishedAtUnixMs: number, sourceCom
     // P125-01 (R1/R1-02): the sealed verifier-issued handoff the
     // publication binds every persisted provenance field to.
     verifiedHandoff: await handoffFor(f, sourceCommit),
+    revalidation: passingRevalidationGate(),
   };
 }
 

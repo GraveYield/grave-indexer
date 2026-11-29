@@ -26,7 +26,8 @@
     "collect": "tsx src/cli.ts collect",
     "verify-path": "tsx src/cli.ts verify-path",
     "cli": "tsx src/cli.ts",
-    "claims:publish": "tsx src/claimsPublishCli.ts"
+    "claims:publish": "tsx src/claimsPublishCli.ts",
+    "claims:revalidate": "tsx src/claimsRevalidationCli.ts"
   },
   "dependencies": {
     "@graveyield/sdk": "workspace:*",

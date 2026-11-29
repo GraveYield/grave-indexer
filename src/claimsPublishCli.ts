@@ -49,6 +49,10 @@ import {
   claimsTrustedProducerEvidenceFromHandoff,
 } from "./claimsPublication.js";
 import {
+  claimsRevalidationGate,
+  type ClaimsRevalidationGate,
+} from "./claimsRevalidation.js";
+import {
   CLAIMS_PRODUCER_ARTIFACT_NAME,
   DEFAULT_CLAIMS_PRODUCER_REPO,
   PINNED_CLAIMS_PRODUCER_IDENTITY,
@@ -140,6 +144,26 @@ function expectationsFromArgs(args: Args): ClaimsProducerExpectations {
   };
 }
 
+/**
+ * D5 — the INDEPENDENT second-RPC revalidation gate. REQUIRED for any
+ * publication: `GY_REVALIDATION_RPC_URL` must name an independently
+ * operated RPC endpoint (a different provider than the producer's
+ * `SNAPSHOTTER_RPC_URL` — two requests to the same endpoint or the same
+ * underlying provider are NOT independent evidence). The URL is NEVER
+ * printed, echoed, or included in errors; only its safe endpoint kind is
+ * recorded in the evidence. A missing or unusable value fails closed
+ * BEFORE any publication side effect — revalidation cannot be skipped.
+ */
+function revalidationGateFromEnv(): ClaimsRevalidationGate {
+  const rpcUrl = process.env["GY_REVALIDATION_RPC_URL"] ?? "";
+  if (rpcUrl.trim().length === 0) {
+    throw new ClaimsPublicationError(
+      "GY_REVALIDATION_RPC_URL is required: claims publication runs independent second-RPC revalidation (D5) and has no skip path",
+    );
+  }
+  return claimsRevalidationGate({ rpcUrl });
+}
+
 async function main(): Promise<number> {
   const args = parseArgs(process.argv.slice(2));
   const token = process.env["GY_CLAIMS_GITHUB_TOKEN"] ?? process.env["GITHUB_TOKEN"] ?? "";
@@ -172,6 +196,9 @@ async function main(): Promise<number> {
   }
 
   const store = new GitHubClaimsReleaseStore({ repo: args.repo, token });
+  // D5: REQUIRED independent revalidation — resolved from the environment
+  // before anything else happens (fail-closed on absence).
+  const revalidation = revalidationGateFromEnv();
   // P125-01 evidence propagation (R1): the publish callback receives the
   // TYPED handoff result. The trusted-producer evidence persisted in the
   // immutable manifest is derived EXCLUSIVELY from that validated result
@@ -192,12 +219,13 @@ async function main(): Promise<number> {
           publishedAtUnixMs: Date.now(),
           trustedProducer: claimsTrustedProducerEvidenceFromHandoff(handoff),
           verifiedHandoff: handoff,
+          revalidation,
         },
       }),
   });
   // Result JSON carries NO secret material (digests, tags, pointers only).
   process.stdout.write(
-    `${JSON.stringify({ ok: true, activatedTag: result.activatedTag, artifactSha256: result.artifactSha256, artifactByteLength: result.artifactByteLength, trustedProducer: result.trustedProducer, executed: result.executed })}\n`,
+    `${JSON.stringify({ ok: true, activatedTag: result.activatedTag, artifactSha256: result.artifactSha256, artifactByteLength: result.artifactByteLength, trustedProducer: result.trustedProducer, revalidation: { endpointKind: result.revalidation.endpoint_kind, anchorSlot: result.revalidation.anchor_slot }, executed: result.executed })}\n`,
   );
   return 0;
 }

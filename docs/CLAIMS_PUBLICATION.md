@@ -18,7 +18,7 @@ ConsoleSnapshotV2 pool-discovery publication:
 | Stable ref | `console-snapshot-prod` | `claims-artifact-prod` |
 | Pointer schema | `graveyield.console-snapshot-stable-pointer.v1` | `graveyield.claims-artifact-stable-pointer.v1` |
 | Versioned tags | `console-snapshot-prod-<stamp>-<commit12>` | `claims-artifact-prod-<stamp>-<commit12>` |
-| Assets | snapshot + provenance + checksum | artifact + manifest + checksum |
+| Assets | snapshot + provenance + checksum | artifact + manifest + checksum + revalidation evidence (D5) |
 | Accepts | schema-v2 discovery snapshots | D3 claims-grade artifacts ONLY |
 
 No pointer, ref, asset, or tag of the discovery pipeline is read,
@@ -53,23 +53,24 @@ workflow's step order over an injectable `ClaimsReleaseStore` (each
 interface method documents its exact GitHub REST mirror):
 
 1. **validate-artifact** — full claims-grade verification over the exact bytes.
-2. **compute-digest** — SHA-256 + byte length over the exact bytes.
-3. **create-draft-release** — `POST /releases {draft:true, make_latest:"false"}`; the versioned tag `claims-artifact-prod-<stamp>-<commit12>` must not exist (duplicate ⇒ abort; an immutable identity is never overwritten).
-4. **upload-draft-assets** — artifact + manifest + checksum uploaded into the DRAFT.
-5. **verify-draft-readback** — fetch the assets BACK from the draft; verify digest + byte length + checksum sidecar + FULL claims-grade re-verification.
-6. **publish-immutable-release** — `PATCH /releases/{id} {draft:false, make_latest:"false"}`. From here the versioned identity is immutable by publisher convention: assets are never re-uploaded, never mutated.
-7. **verify-versioned-release** (I-05) — the FULL pointer-identity verification (digests, lengths, checksum, claims-grade re-verification, artifact identity) over the PUBLISHED versioned release, BEFORE any stable-ref write. Every content failure is caught while the stable pointer is still untouched, so destructive rollback is needed ONLY for failures of the ref move itself or of the post-move read — the architecture deliberately minimizes the scenarios that require destructive rollback.
-8. **activate-stable-reference** — the pointer JSON (digests, byte lengths, schema version, pool, mint, snapshot slot, root, producer identity, previous pointer) is written into a NEW annotated tag object (`POST /git/tags`), and `refs/tags/claims-artifact-prod` moves with ONE ownership-checked ref update. This is the only stable-pointer operation in the whole sequence. Honest note (I-05): the GitHub refs API has no conditional write — the update is verify-then-write with a POST-WRITE READ-BACK, never a true compare-and-swap; the workflow `concurrency` group serializes publication runs, and an external writer that wins the race is reported (TERMINAL UNVERIFIED), never silently accepted.
-9. **verify-stable-reference** — re-read the ref, parse the pointer, fetch the assets from the POINTER's versioned release, verify digests/lengths/checksum and the artifact identity (root/pool/mint/slot) against the pointer.
+2. **revalidate-independent** (D5) — INDEPENDENT second-RPC revalidation of the exact bytes (see its own section below); fail-closed, runs BEFORE any publication side effect.
+3. **compute-digest** — SHA-256 + byte length over the exact bytes.
+4. **create-draft-release** — `POST /releases {draft:true, make_latest:"false"}`; the versioned tag `claims-artifact-prod-<stamp>-<commit12>` must not exist (duplicate ⇒ abort; an immutable identity is never overwritten).
+5. **upload-draft-assets** — artifact + manifest + checksum + revalidation evidence uploaded into the DRAFT.
+6. **verify-draft-readback** — fetch the assets BACK from the draft; verify digest + byte length + checksum sidecar + FULL claims-grade re-verification + revalidation-evidence byte equality.
+7. **publish-immutable-release** — `PATCH /releases/{id} {draft:false, make_latest:"false"}`. From here the versioned identity is immutable by publisher convention: assets are never re-uploaded, never mutated.
+8. **verify-versioned-release** (I-05) — the FULL pointer-identity verification (digests, lengths, checksum, claims-grade re-verification, artifact identity) over the PUBLISHED versioned release, BEFORE any stable-ref write. Every content failure is caught while the stable pointer is still untouched, so destructive rollback is needed ONLY for failures of the ref move itself or of the post-move read — the architecture deliberately minimizes the scenarios that require destructive rollback.
+9. **activate-stable-reference** — the pointer JSON (digests, byte lengths, schema version, pool, mint, snapshot slot, root, producer identity, previous pointer) is written into a NEW annotated tag object (`POST /git/tags`), and `refs/tags/claims-artifact-prod` moves with ONE ownership-checked ref update. This is the only stable-pointer operation in the whole sequence. Honest note (I-05): the GitHub refs API has no conditional write — the update is verify-then-write with a POST-WRITE READ-BACK, never a true compare-and-swap; the workflow `concurrency` group serializes publication runs, and an external writer that wins the race is reported (TERMINAL UNVERIFIED), never silently accepted.
+10. **verify-stable-reference** — re-read the ref, parse the pointer, fetch the assets from the POINTER's versioned release, verify digests/lengths/checksum and the artifact identity (root/pool/mint/slot) against the pointer.
 
 Failure semantics:
 
-* Any failure **before step 8** deletes ONLY this run's un-published
+* Any failure **before step 9** deletes ONLY this run's un-published
   draft (a failed cleanup is surfaced loudly) — the previous
   last-known-good pointer is untouched and keeps serving. Since step 7
   was added (I-05), every CONTENT failure lands here, not in the
   rollback path.
-* Any failure **at or after step 8** is rolled back by
+* Any failure **at or after step 9** is rolled back by
   `rollbackClaimsStableReference`: the previous pointer's tag object is
   re-created and the ref moved back (or the first-publication ref is
   deleted), and the restoration is verified by read-back. An
@@ -570,6 +571,91 @@ POST-WRITE-VERIFIED:
 * Every rollback outcome carries a structured audit trail
   (`ClaimsRollbackOutcomeError.rollbackOutcome` + `rollbackAudit`) —
   observable, machine-readable, and safe to log (never a secret).
+
+## D5 — independent snapshot revalidation (operational gate)
+
+Status: **implemented** (`src/claimsRevalidation.ts`,
+`src/claimsRevalidationCli.ts`, gate wired into
+`runClaimsPublicationSequence`, evidence asset
+`claims-artifact-revalidation.json`).
+
+The D4 publication pipeline verifies an artifact's STRUCTURE, provenance,
+and internal consistency — but every ON-CHAIN quantity (holder enumeration,
+supply, locker evidence) was taken on faith from the producer. D5 closes
+that gap: before a publication side effect can occur, the exact artifact
+bytes are revalidated against a SECOND, INDEPENDENTLY OPERATED RPC
+endpoint. `M1_EXECUTION_SPEC.md` Stage 8 makes this a pre-salvage gate;
+owner decision P2 (`GY-M1-OWNER-DECISIONS-001.md` §7) defines it.
+
+### What the verifier independently re-derives
+
+* the COMPLETE LP-holder set (`getProgramAccounts` over the classic SPL
+  token program, exact size + mint `memcmp` — the producer's wire contract)
+  with per-owner aggregation;
+* total LP supply twice (initial anchor + post-enumeration re-read, WD-02
+  consistent-state protocol: every read after the anchor carries
+  `minContextSlot`; served context slots below the anchor, supply drift, or
+  a missing context slot fail closed);
+* UNCX `TokenLock` evidence (146-byte layout, discriminator, PDA
+  re-derivation, `(amm_id, lp_mint)` binding) with custody resolution and
+  beneficial-owner attribution reproduced exactly (`builder.rs` steps 4b–8);
+* the leaf set (zero-balance exclusions, governed sink exclusions, custody
+  removal, attribution merge), compared holder-for-holder and
+  balance-for-balance against the artifact entries;
+* the governed sink ledger when its bytes are supplied: SHA-256 digest
+  binding to `provenance.sink_ledger.input_sha256`, full schema/identity
+  validation, and owner/balance/token-account reconciliation against the
+  independent enumeration;
+* the Merkle tree from a DELIBERATELY SEPARATE implementation (leaf =
+  `SHA256(pubkey32 ‖ u64le)`, sorted-pair parents, odd-node promotion):
+  root, every leaf, and every proof are re-derived and compared; proofs are
+  re-folded against the independently derived root. The implementation is
+  cross-checked bit-for-bit against the byte-locked SDK tree in tests so it
+  cannot drift from the convention it audits.
+
+The evidence record (`graveyield.claims-revalidation.v1`) binds the result
+to the exact artifact SHA-256, byte length, pool identity, snapshot slot,
+and derived root, records the endpoint KIND (never the URL), the anchor and
+served slots, both supply reads, the enumeration totals, the lock totals,
+and the check list. It is persisted as the release asset
+`claims-artifact-revalidation.json`, uploaded in the same draft, verified
+byte-for-byte at read-back, and its `artifact_sha256` equals the stable
+pointer's `artifact.sha256` — an independent reviewer can reproduce the
+check from the release alone.
+
+### Independence and fail-closed requirements
+
+* The endpoint (`GY_REVALIDATION_RPC_URL`, fail-closed when absent — there
+  is no skip path) MUST be genuinely independent of the producer's
+  `SNAPSHOTTER_RPC_URL`: a second request to the same endpoint or the same
+  underlying provider is NOT independent evidence. Endpoint-independence is
+  an operational control of whoever configures the secret; the verifier
+  records only the safe endpoint kind and never logs the URL.
+* The publication sequence invokes the gate with its OWNED byte snapshot
+  and then validates the evidence field-for-field against those bytes
+  (`validateRevalidationEvidenceBinding`) — a gate that verified a
+  different artifact can never PASS (`evidence-binding` failure). The gate
+  runs before the first write: any rejection (incomplete enumeration, RPC
+  disagreement, stale state, supply/holder/balance mismatch, unapproved or
+  unreconciled exclusions, custody/lock disagreement, Merkle mismatch,
+  digest substitution) aborts with ZERO publication side effects.
+* Revalidation compares against the chain state the SECOND endpoint serves
+  NOW: it must run inside the same evidence window as snapshot production
+  (Stage 8), because legitimate chain movement between the two reads fails
+  the comparison — that is the intended fail-closed behavior.
+
+### Operational verification ≠ on-chain guarantee (trust boundary preserved)
+
+D5 adds an OFF-CHAIN, operational verification layer and evidence. The
+on-chain salvage path pins total LP supply and checks Merkle proofs against
+the sealed registry root, but the root itself is supplied at salvage and is
+NOT on-chain proven to derive from a complete enumeration
+(`M1_EXECUTION_SPEC.md` §5). Nothing in D5 changes that: no entitlement is
+modified, no balance reassigned, no settlement arithmetic or eligibility
+threshold touched, no new producer introduced, and no published artifact
+regenerated. The Salvor LP-holder leaf remains in the distribution,
+unclaimed/stranded under the owner-approved P2 treatment. D5 must not be
+described as an on-chain cryptographic guarantee.
 
 ## Honest limitation (recorded)
 

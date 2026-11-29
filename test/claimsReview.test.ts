@@ -45,6 +45,7 @@ import {
 } from "../src/claimsProducerHandoff.js";
 
 import { verifiedHandoffForPublicationInput } from "./verifiedHandoffFixture.js";
+import { passingRevalidationGate } from "./revalidationTestGate.js";
 
 // ── shared fixture helpers (self-contained) ──
 import { PublicKey } from "@solana/web3.js";
@@ -125,6 +126,7 @@ async function input(text: string, overrides?: { sourceCommit?: string }): Promi
       // P125-01 (R1/R1-02): the sealed verifier-issued handoff the
       // publication binds every persisted provenance field to.
       verifiedHandoff: handoff,
+      revalidation: passingRevalidationGate(),
       ...overrides,
     },
   };
