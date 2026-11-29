@@ -45,6 +45,14 @@
 // All runs are NON-PRODUCTION: fetch is fully substituted, no network
 // access, no real releases, no real refs, no credentials.
 
+// P125-01 (R1-03): MUST be the FIRST import of this file — it installs the
+// offline GitHub dispatcher as this process's globalThis.fetch BEFORE the
+// production handoff module is evaluated, so the module-load
+// REAL_GITHUB_FETCH capture observes the dispatcher and the publication
+// sequence's runtime authenticity gate accepts production-registered
+// offline-minted handoffs (see test/verifiedHandoffFixture.ts).
+import "./installOfflineGithubFetch.js";
+
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -64,7 +72,18 @@ import {
   ClaimsRollbackOutcomeError,
   type ClaimsPublicationInput,
   type RollbackAuditEvent,
+  type ClaimsTrustedProducerEvidence,
 } from "../src/claimsPublication.js";
+import {
+  CLAIMS_PRODUCER_ARTIFACT_NAME,
+  TRUSTED_CLAIMS_PRODUCER_REPO,
+  TRUSTED_CLAIMS_PRODUCER_BRANCH,
+  TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
+  TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
+  type ClaimsProducerHandoffResult,
+} from "../src/claimsProducerHandoff.js";
+import { claimsTrustedProducerEvidenceFromHandoff } from "../src/claimsPublication.js";
+import { verifiedHandoffForPublicationInput } from "./verifiedHandoffFixture.js";
 
 // ── fixture factory (independent; same semantics as claimsPublication.test) ──
 
@@ -190,12 +209,32 @@ function buildFixture(): Fixture {
 const COMMIT_1 = "b".repeat(40);
 const COMMIT_2 = "c".repeat(40);
 
-function publicationInput(f: Fixture, publishedAtUnixMs: number, sourceCommit = COMMIT_1): ClaimsPublicationInput {
+/**
+ * P125-01 (R1/R1-02): the canonical AUTHENTIC verified-handoff fixture for
+ * `f` bound to `sourceCommit` — a sealed, verifier-issued result produced
+ * by the REAL `fetchVerifiedClaimsArtifact()` (controlled Actions-API
+ * mock), so the publication's runtime authenticity gate is exercised
+ * exactly as production enforces it.
+ */
+async function handoffFor(f: Fixture, sourceCommit: string): Promise<ClaimsProducerHandoffResult> {
+  return verifiedHandoffForPublicationInput(f.bytes, sourceCommit);
+}
+
+/** Canonical VALID evidence derived EXCLUSIVELY from the authentic handoff. */
+async function trustedEvidenceFor(f: Fixture, sourceCommit: string): Promise<ClaimsTrustedProducerEvidence> {
+  return claimsTrustedProducerEvidenceFromHandoff(await handoffFor(f, sourceCommit));
+}
+
+async function publicationInput(f: Fixture, publishedAtUnixMs: number, sourceCommit = COMMIT_1): Promise<ClaimsPublicationInput> {
   return {
     artifactBytes: f.bytes,
     sourceCommit,
     producer: { identity: "grave-snapshotter-cli", version: "test" },
     publishedAtUnixMs,
+    trustedProducer: await trustedEvidenceFor(f, sourceCommit),
+    // P125-01 (R1/R1-02): the sealed verifier-issued handoff the
+    // publication binds every persisted provenance field to.
+    verifiedHandoff: await handoffFor(f, sourceCommit),
   };
 }
 
@@ -519,11 +558,11 @@ describe("I-05: rollback concurrency against GitHub ADAPTER semantics (mock REST
     const srv = new MockGitHubServer();
     const store = newStore(srv);
     const f1 = buildFixture();
-    const first = await runClaimsPublicationSequence({ store, input: publicationInput(f1, 1_800_000_000_000, COMMIT_1) });
+    const first = await runClaimsPublicationSequence({ store, input: await publicationInput(f1, 1_800_000_000_000, COMMIT_1) });
     assert.ok(await stableRefShaDirect(srv));
 
     const f2 = buildFixture();
-    const second = await runClaimsPublicationSequence({ store, input: publicationInput(f2, 1_800_000_060_000, COMMIT_2) });
+    const second = await runClaimsPublicationSequence({ store, input: await publicationInput(f2, 1_800_000_060_000, COMMIT_2) });
     assert.notEqual(second.activatedTag, first.activatedTag);
     const object = await store.fetchTagObject((await store.stableRefSha())!);
     const pointer = parseClaimsPointer(object.message);
@@ -538,7 +577,7 @@ describe("I-05: rollback concurrency against GitHub ADAPTER semantics (mock REST
     const srv = new MockGitHubServer();
     const store = newStore(srv);
     const f1 = buildFixture();
-    const first = await runClaimsPublicationSequence({ store, input: publicationInput(f1, 1_800_000_000_000, COMMIT_1) });
+    const first = await runClaimsPublicationSequence({ store, input: await publicationInput(f1, 1_800_000_000_000, COMMIT_1) });
 
     // Second publication: the versioned artifact is corrupted ONLY on the
     // POST-activation download (2nd) — a failure AFTER activation while
@@ -548,7 +587,7 @@ describe("I-05: rollback concurrency against GitHub ADAPTER semantics (mock REST
 
     const f2 = buildFixture();
     await assert.rejects(
-      runClaimsPublicationSequence({ store, input: publicationInput(f2, 1_800_000_060_000, COMMIT_2) }),
+      runClaimsPublicationSequence({ store, input: await publicationInput(f2, 1_800_000_060_000, COMMIT_2) }),
       (e: unknown) => {
         assert.ok(e instanceof ClaimsRollbackOutcomeError, `expected ClaimsRollbackOutcomeError, got ${String(e)}`);
         assert.equal(e.rollbackOutcome, "restored");
@@ -572,7 +611,7 @@ describe("I-05: rollback concurrency against GitHub ADAPTER semantics (mock REST
     // previous = null → first-publication rollback.
     corruptArtifactOnNthDownload(srv, claimsVersionedTag(1_800_000_000_000, COMMIT_1), 2);
 
-    const first = await runClaimsPublicationSequence({ store, input: publicationInput(f, 1_800_000_000_000, COMMIT_1) }).then(
+    const first = await runClaimsPublicationSequence({ store, input: await publicationInput(f, 1_800_000_000_000, COMMIT_1) }).then(
       () => null,
       (e: unknown) => {
         assert.ok(e instanceof ClaimsRollbackOutcomeError);
@@ -624,7 +663,7 @@ describe("I-05: rollback concurrency against GitHub ADAPTER semantics (mock REST
     const srv = new MockGitHubServer();
     const store = newStore(srv);
     const f1 = buildFixture();
-    const first = await runClaimsPublicationSequence({ store, input: publicationInput(f1, 1_800_000_000_000, COMMIT_1) });
+    const first = await runClaimsPublicationSequence({ store, input: await publicationInput(f1, 1_800_000_000_000, COMMIT_1) });
     const foreignSha = srv.mintSha();
     srv.tagObjects.set(foreignSha, { message: JSON.stringify({ foreign: true }), commitSha: COMMIT_1 });
 
@@ -655,7 +694,7 @@ describe("I-05: rollback concurrency against GitHub ADAPTER semantics (mock REST
     const srv = new MockGitHubServer();
     const store = newStore(srv);
     const f1 = buildFixture();
-    const first = await runClaimsPublicationSequence({ store, input: publicationInput(f1, 1_800_000_000_000, COMMIT_1) });
+    const first = await runClaimsPublicationSequence({ store, input: await publicationInput(f1, 1_800_000_000_000, COMMIT_1) });
     const previousTagObjectSha = (await store.stableRefSha())!;
     const previous = {
       versionedTag: first.activatedTag!,
@@ -693,7 +732,7 @@ describe("I-05: rollback concurrency against GitHub ADAPTER semantics (mock REST
     const srv = new MockGitHubServer();
     const store = newStore(srv);
     const f1 = buildFixture();
-    const first = await runClaimsPublicationSequence({ store, input: publicationInput(f1, 1_800_000_000_000, COMMIT_1) });
+    const first = await runClaimsPublicationSequence({ store, input: await publicationInput(f1, 1_800_000_000_000, COMMIT_1) });
     const prevSha = (await store.stableRefSha())!;
     const previous = {
       versionedTag: first.activatedTag!,
@@ -725,7 +764,7 @@ describe("I-05: rollback concurrency against GitHub ADAPTER semantics (mock REST
     const srv = new MockGitHubServer();
     const store = newStore(srv);
     const f = buildFixture();
-    const first = await runClaimsPublicationSequence({ store, input: publicationInput(f, 1_800_000_000_000, COMMIT_1) });
+    const first = await runClaimsPublicationSequence({ store, input: await publicationInput(f, 1_800_000_000_000, COMMIT_1) });
     const activatedSha = (await store.stableRefSha())!;
     srv.on({ method: "DELETE", pathname: REFS_PATH, once: true, fn: () => 500 });
 
@@ -747,7 +786,7 @@ describe("I-05: rollback concurrency against GitHub ADAPTER semantics (mock REST
     const srv = new MockGitHubServer();
     const store = newStore(srv);
     const f1 = buildFixture();
-    const first = await runClaimsPublicationSequence({ store, input: publicationInput(f1, 1_800_000_000_000, COMMIT_1) });
+    const first = await runClaimsPublicationSequence({ store, input: await publicationInput(f1, 1_800_000_000_000, COMMIT_1) });
     const prevSha = (await store.stableRefSha())!;
     const previous = {
       versionedTag: first.activatedTag!,
@@ -781,7 +820,7 @@ describe("I-05: rollback concurrency against GitHub ADAPTER semantics (mock REST
     srv.on({ method: "DELETE", pathname: REFS_PATH, once: true, fn: () => 503 });
 
     await assert.rejects(
-      runClaimsPublicationSequence({ store, input: publicationInput(f, 1_800_000_000_000, COMMIT_1) }),
+      runClaimsPublicationSequence({ store, input: await publicationInput(f, 1_800_000_000_000, COMMIT_1) }),
       (e: unknown) => {
         assert.ok(e instanceof ClaimsRollbackOutcomeError, `expected ClaimsRollbackOutcomeError, got ${String(e)}`);
         assert.equal(e.name, "ClaimsRollbackOutcomeError");

@@ -188,6 +188,311 @@ RUN.
   outside this change's authority). Until that demonstration exists,
   the producer workflow must be treated as prepared, not operational.
 
+### Trusted producer identity (P125-01)
+
+The indexer consumer does NOT accept an artifact merely because it came
+from a successful Actions run carrying the expected workflow display
+name. Before any artifact is downloaded — before ANY network write — the
+handoff verifier (`src/claimsProducerHandoff.ts`) independently
+establishes, from GitHub-AUTHORITATIVE API responses only:
+
+* **Trusted repository.** `TRUSTED_CLAIMS_PRODUCER_REPO`
+  (`GraveYield/graveyield-protocol`) is pinned in consumer code. A
+  caller-supplied repo that disagrees is rejected before any network
+  call; the run's `repository.full_name` and `head_repository.full_name`
+  (the fork/source context) must BOTH equal the trusted repository.
+  Missing identity fields fail closed.
+* **Trusted branch.** `TRUSTED_CLAIMS_PRODUCER_BRANCH` (`main`) is pinned
+  in consumer code. The run's GitHub-authoritative `head_branch` must
+  equal it; a missing `head_branch` is rejected fail-closed. There is no
+  caller-supplied branch argument at all.
+* **Workflow identity — numeric id + strictly-parsed path, never a
+  display name.** The run's immutable numeric `workflow_id` resolves the
+  workflow REGISTRY record
+  (`GET /repos/{repo}/actions/workflows/{workflow_id}`) — the
+  `.github/workflows/...` path is NEVER used as the REST endpoint
+  parameter. The registry record must be `active`, its `id` must equal
+  the run's `workflow_id`, its `path` must equal the pinned
+  `TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH`
+  (`.github/workflows/claims-snapshot.yml`), and its GitHub-authoritative
+  `name` must equal the pinned producer workflow name. The RUN's own
+  `path` field is parsed STRICTLY as the real API form `<file>@<ref>`
+  (e.g. `.github/workflows/claims-snapshot.yml@refs/heads/main`): the
+  file part must equal the pinned path and the ref part must be exactly
+  `refs/heads/main` (or its exact `main` shorthand). A no-suffix
+  fixture-shaped path, another workflow file, or any other ref fails
+  closed — no substring or prefix matching anywhere. Two workflows can
+  share a display name; they cannot share the numeric workflow id or the
+  registry path.
+* **Provenance binding.** The run must be `completed` with conclusion
+  `success`, and its `head_sha` must exactly equal the publication's
+  requested source commit.
+* **Artifact-to-run binding.** The artifact is retrieved ONLY from the
+  requested run's artifact listing (run-scoped API URL), the name must
+  match exactly, exactly one match may exist, it must not be expired and
+  must be within the configured size limit, AND the record's
+  GitHub-authoritative `workflow_run` binding must name the same run and
+  the same head commit (its branch and workflow id must also agree where
+  the API exposes them). Missing run-binding metadata is rejected
+  fail-closed. The artifact's REPOSITORY identity is established
+  transitively: the listing is fetched from the run-scoped endpoint of
+  the validated run in the validated repository, so the artifact cannot
+  come from anywhere else.
+* **Bytes.** The downloaded zip must match the API-recorded byte length,
+  pass ZIP central-directory + CRC32 integrity, and the extracted
+  `claims-artifact.json` must pass the full claims-grade verification
+  (schema, provenance digests, Merkle integrity, pool/AMM/mint identity
+  expectations). Oversized artifacts are refused BEFORE any download;
+  the streamed download retains an independent size cap.
+* **Evidence.** On success the handoff returns structured
+  `trustedProducer` evidence: the validated producer repository, branch,
+  workflow path + ref, immutable workflow id, run id, source SHA —
+  plus the artifact id/name, its actual zip byte length, and the
+  sha256 digest of the verified bytes.
+
+#### Evidence persistence through publication (P125-01)
+
+The verified evidence does NOT stop at the handoff boundary. The
+publication path propagates and persists it end to end:
+
+* `publishVerifiedProducerArtifact()` passes the TYPED handoff result —
+  the verified bytes AND the `trustedProducer` evidence — into the
+  publication callback. Passing only raw bytes (which silently discarded
+  the evidence) is a compile-time error now.
+* The publication CLI derives the evidence for the publication input
+  EXCLUSIVELY via `claimsTrustedProducerEvidenceFromHandoff(handoff)` —
+  never from CLI arguments, environment variables, or any other
+  caller-supplied source.
+* `runClaimsPublicationSequence()` validates the evidence fail-closed
+  BEFORE any publication side effect (the first write is draft
+  creation): structure, the consumer's trust pins (repository, branch,
+  workflow path + name — a caller/env-declared override cannot
+  substitute a different identity), the binding to the request's exact
+  `sourceCommit`, and the binding to the exact artifact bytes (digest +
+  byte length). Missing, malformed, self-inconsistent, or
+  pin-disagreeing evidence prevents publication with ZERO side effects.
+* The validated evidence is persisted VERBATIM as the `trustedProducer`
+  field of the immutable publication manifest
+  (`claims-artifact-manifest.json` asset on the versioned release) and
+  echoed in the sequence result and CLI output. The stable pointer
+  therefore references a publication whose manifest carries the verified
+  producer provenance; the pointer schema itself is unchanged.
+* **Provenance trust boundary (P125-01 R1):** the publication input
+  carries the ORIGINAL verified handoff result (`verifiedHandoff`)
+  alongside the evidence record, and
+  `validateClaimsTrustedProducerEvidence()` binds EVERY persisted
+  provenance field field-for-field to
+  `claimsTrustedProducerEvidenceFromHandoff(verifiedHandoff)` —
+  including `workflowRef`, `workflowId`, `runId`, `artifactId`,
+  `artifactName`, and `artifactZipByteLength`, which the trust pins and
+  the artifact binding do not individually cover. An evidence record
+  with an unexpected (extra) field is rejected, never silently dropped.
+  The immutable manifest persists the handoff-DERIVED record itself, so
+  a syntactically valid, pin-passing caller-supplied replacement can
+  never reach the persisted provenance. All of this is validated before
+  any publication side effect.
+
+Caller-supplied values (`--producer-repo`, `--producer-workflow`,
+`producer_identity`) are DECLARATIONS, not trust inputs: each must equal
+the consumer's pinned constants or the handoff refuses before any
+network call.
+
+#### Verifier-issued authenticity and the trusted verification boundary (P125-01 R1-02)
+
+The publication path accepts ONLY the exact, SEALED handoff result issued
+by the verifier:
+
+* The verifier deep-freezes its result (top-level scalars + the nested
+  `trustedProducer` record) and registers the exact object in a
+  module-private registry. No registration API, brand value, or copyable
+  marker is exported — a hand-constructed, spread-cloned,
+  `structuredClone`d, or serialized/deserialized lookalike is a different
+  object and is refused, with zero publication side effects, before any
+  write.
+* `publishVerifiedProducerArtifact()` and `runClaimsPublicationSequence()`
+  re-assert authenticity (registry membership + intact freeze + the
+  exposed bytes still hashing to the verification-time digest) before the
+  publish callback and before every later step; the sequence additionally
+  publishes from an OWNED defensive byte snapshot.
+
+The authenticity registry marks verifier-ISSUED objects, so the evidence
+a verifier accepts is part of the security property. The production
+verifier therefore has a TRUSTED VERIFICATION BOUNDARY (R1-02 closure):
+
+* `fetchVerifiedClaimsArtifact()` and `publishVerifiedProducerArtifact()`
+  accept NO transport option. They are hard-wired to the real
+  GitHub-backed fetch captured once at module load
+  (`REAL_GITHUB_FETCH`), so a verifier-issued handoff can only be minted
+  against REAL GitHub API responses. A `fetchImpl` property anywhere in
+  the options object — including one injected through a type escape — is
+  refused before any check, network call, registration, or
+  publish-callback invocation. A later monkey-patch of `globalThis.fetch`
+  cannot redirect them.
+
+#### Test verification vs. production authenticity (P125-01 R1-03)
+
+The R1-02 closure kept the offline seam INSIDE the production module, so
+its results were registered in the SAME module-private production
+authenticity registry the publication gate consults — fabricated but
+internally consistent test data could therefore obtain production-grade
+authentication. R1-03 closes that channel structurally AND at runtime:
+
+* The production module exports NO test-harness function. The seam exports
+  (`…ViaTestHarness`) were removed; the production source tree contains no
+  reference to the harness capability at all (regression-tested by
+  scanning `src/` with comments stripped).
+* The offline harness lives in `test/claimsHandoffTestHarness.ts`, outside
+  the production build (the build compiles `src/**/*` with `rootDir: src`,
+  so production code cannot import it) and outside every production entry
+  point. It drives `verifyClaimsArtifactAgainstControlledTransport()` —
+  the verification engine's NON-AUTHENTICATING form.
+* Registration into the production authenticity registry is the production
+  route's EXCLUSIVE act: it happens only inside the REAL_GITHUB_FETCH-bound
+  verifier and composition. A harness-minted handoff is therefore refused
+  by `assertVerifierIssuedClaimsHandoff()` and by
+  `runClaimsPublicationSequence()` — with ZERO publication side effects —
+  no matter how internally consistent its evidence is. This is ENFORCED,
+  not conventional: there is no export, flag, or marker that can register
+  a handoff outside the production route, and the boundary is adversarially
+  regression-tested (test/claimsHandoffTrustedBoundary.test.ts, "R1-03"
+  batteries).
+* Offline tests that need a PRODUCTION-ISSUED (registry-registered) handoff
+  (positive-path publication coverage) install the controlled mock as the
+  test process's GitHub transport via `test/installOfflineGithubFetch.ts`
+  (imported FIRST, before the production module is evaluated) and mint
+  through the REAL production verifier — every production check stays
+  enforced; the per-test mock simply plays GitHub in that process. Each
+  test file runs in its own process (`node --test`), so files that do not
+  install the dispatcher (the adversarial battery) keep the runtime's real
+  fetch as the captured trust anchor.
+
+#### Pinned producer identity at the publication boundary (P125-01 R1-04)
+
+`runClaimsPublicationSequence()` persists the caller-supplied
+`input.producer` record VERBATIM into the immutable manifest and the
+stable pointer. The CLI validated `--producer-identity` against the pin,
+but the exported sequence itself did not — a caller could submit a
+genuine verifier-issued handoff while naming a DIFFERENT producer in the
+publication input, creating contradictory producer provenance in the
+published pointer and manifest. R1-04 closes this inside the sequence
+itself: immediately after the verifier-issued-handoff authenticity gate —
+BEFORE any store interaction (including read-only lookups) and long
+before the first publication write — the sequence refuses, with ZERO side
+effects:
+
+* a producer record whose `identity` does not exactly equal the pinned
+  `PINNED_CLAIMS_PRODUCER_IDENTITY` (`grave-snapshotter-cli`, the SAME
+  code constant the handoff verifier and the CLI enforce — no caller
+  input, environment variable, or configuration can point the check at a
+  different identity);
+* a non-object producer record (including `null`, arrays, and scalars);
+* a producer record with an empty `version` (malformed metadata is
+  refused at the boundary instead of failing later, after a draft was
+  created).
+
+The check is ENFORCED, not conventional: it is unconditional code inside
+the publication sequence, and adversarially regression-tested
+(test/claimsPublication.test.ts, "P125-01 (R1-04)" battery — mismatched,
+malformed, and non-object producer records each leave ZERO store
+interactions, and the pinned identity still permits the full valid
+publication path with the pin persisted in pointer and manifest). The
+CLI's pinned-identity validation is retained as defense in depth.
+
+#### Owned, immutable producer metadata — the TOCTOU closure (P125-01 R1-05)
+
+The R1-04 gate validated ONE property read of the caller-supplied
+`input.producer` but the manifest and the stable pointer were still
+built from the ORIGINAL caller-controlled object — every later read
+(including `JSON.stringify` of the manifest and pointer) re-invoked
+caller-controlled behavior. An accessor-backed `identity` could pass the
+validation read and serialize a different, never-validated identity; an
+accessor-backed `version` could mutate `identity` in between — a
+time-of-check/time-of-use gap. R1-05 closes it: the sequence now derives
+an OWNED, FROZEN record from the validated metadata
+(`ownPinnedProducerMetadata()` in `src/claimsPublication.ts`) and uses
+that exact record for the manifest, the stable pointer, and every later
+serialization — the caller's object is NEVER read again.
+
+The input boundary (validated BEFORE any store interaction, so invalid
+metadata still costs ZERO side effects):
+
+1. Plain object only (no arrays, primitives, or null).
+2. Prototype exactly `Object.prototype` — class instances,
+   `Object.create`-derived records, and other exotic prototypes are
+   refused outright (they may carry inherited accessors).
+3. EXACT own-key set via `Reflect.ownKeys` — including non-enumerable
+   properties and symbols; anything beyond `identity` + `version` is
+   refused.
+4. ACCESSOR REJECTION WITHOUT INVOCATION — properties are inspected
+   through `Object.getOwnPropertyDescriptor`; any getter/setter is
+   refused before it can run, and incomplete or non-enumerable
+   descriptors are refused too.
+5. SINGLE-READ CAPTURE — the captured value is `descriptor.value`: the
+   value validated IS the value persisted. For a genuine object that is
+   the stored property value; for a hostile Proxy whose `get` trap lies
+   about its own descriptor, the descriptor's value is still the ONLY
+   value captured, validated, and persisted — validation and use are the
+   same read, so there is no second read to race. HONEST LIMIT: a Proxy
+   can fabricate its descriptors and ordinary reflection cannot reliably
+   identify one — the boundary does NOT claim proxy detection; it
+   guarantees that the value validated is the exact value persisted
+   (single-read capture semantics), plus the engine's own proxy
+   invariants as an additional constraint on what a descriptor trap can
+   report.
+6. Value validation — identity must equal the pinned
+   `PINNED_CLAIMS_PRODUCER_IDENTITY`; version must satisfy the existing
+   non-empty-string contract (no new versioning policy).
+7. OWNERSHIP — the returned record is newly allocated from primitive
+   strings and frozen. Runtime immutability comes from OWNERSHIP (no
+   alias to the caller's object is retained) plus `Object.freeze` — never
+   from a TypeScript type, a `readonly` annotation, a shallow copy, or a
+   caller-provided frozen object.
+
+Adversarially regression-tested (test/claimsPublication.test.ts,
+"P125-01 (R1-05)" battery): accessor-backed `identity` and `version`
+(including the version-getter-mutates-identity attack) are rejected
+without ever invoking the accessor; inherited, class-based, extra-keyed,
+symbol-keyed, non-enumerable, and non-string records are refused with
+zero store interactions; a lying Proxy `get` trap cannot persist a
+never-validated identity; fabricated complete descriptors are validated
+as captured values (a foreign value is pinned-rejected) and incomplete
+descriptors are refused; mid-sequence and post-validation mutations of
+the caller object cannot change the persisted provenance; a
+caller-provided frozen object is accepted as input without being relied
+upon; and a valid ordinary record still completes the full sequence with
+manifest and pointer carrying the SAME owned record.
+
+#### What code enforces vs. what GitHub repository controls must enforce
+
+Code-enforced (this repository): repository, branch, workflow path +
+immutable workflow id, run/completion state, head-SHA provenance,
+artifact name/uniqueness/expiry/size/run-binding, byte length, ZIP/CRC
+integrity, and the claims-grade content verification above.
+
+Owner-configured GitHub controls (NOT enforceable from code — they
+require branch protection / rulesets on `GraveYield/graveyield-protocol`):
+
+* `main` branch protection / ruleset requiring pull-request review for
+  workflow-file changes (`.github/workflows/claims-snapshot.yml`) —
+  this is the control that protects the workflow DEFINITION itself.
+* Restriction of `workflow_dispatch` on `main` to authorized actors.
+* Actions permissions on the producer repository (no arbitrary forks
+  running untrusted workflows with the trusted identity).
+
+**Honest trust-boundary note:** binding a run's `head_sha` does NOT by
+itself prove that the workflow file at that commit was unchanged or
+trusted — a commit that tampered with the workflow file would still
+carry its own SHA. The identity chain establishes (a) the run executed
+the workflow definition at path `.github/workflows/claims-snapshot.yml`
+(immutable id + strictly-parsed path/ref), (b) on the trusted branch,
+(c) in the trusted repository, and (d) for the exact requested commit;
+the integrity of the workflow FILE CONTENT at that commit is guaranteed
+by the repository's branch-protection and review controls listed above,
+not by this code. When GitHub's API response does not expose sufficient
+identity evidence (missing branch, missing workflow id/path, missing
+artifact run-binding, inactive workflow), the handoff FAILS CLOSED —
+trust is never inferred from a display name or from absence.
+
 ### Operator procedure
 
 1. Run the producer workflow (`grave-snapshotter-cli`) in
@@ -202,19 +507,25 @@ RUN.
    it must equal the producer run's head commit), `producer_identity`
    (must be the pinned `grave-snapshotter-cli`), `producer_version`, and
    `expected_pool` (the pool identity the artifact must carry).
-3. The workflow's pre-flight step resolves the run (READ-ONLY, GET-only)
-   and rejects: nonexistent run ID, wrong workflow identity, unfinished or
-   failed runs, head-commit mismatch, missing/expired/ambiguous artifacts,
-   zip byte-length mismatch, CRC32 corruption, invalid schema/provenance,
-   and pool/producer identity mismatch — all BEFORE any release, tag,
-   asset, or reference is touched.
-4. The producer workflow name and artifact name are PINNED in the
-   publication workflow's environment
-   (`GY_CLAIMS_PRODUCER_WORKFLOW`, `GY_CLAIMS_ARTIFACT_NAME`) — never
-   accepted as dispatch inputs, so an attacker cannot point the
-   provenance check at their own workflow. The pinned value
-   (`grave-snapshotter-cli`) is lock-step with the companion workflow's
-   `name:` and enforced by `test/claimsReview.test.ts`.
+3. The workflow's pre-flight resolves the run and its numeric workflow
+   registry record (READ-ONLY, GET-only), and rejects: a nonexistent or
+   inactive trusted workflow, a run executed from another repository,
+   branch (non-`main`), fork, or workflow definition (immutable workflow
+   id + strictly-parsed `<file>@<ref>` path — not the display name),
+   nonexistent run ID, unfinished or failed runs, head-commit mismatch,
+   missing/expired/ambiguous/oversized artifacts, artifact run-binding
+   mismatch, zip byte-length mismatch, CRC32 corruption, invalid
+   schema/provenance, and pool/producer identity mismatch — all BEFORE
+   any release, tag, asset, or reference is touched. See "Trusted
+   producer identity (P125-01)" above.
+4. The trusted producer repository, branch, workflow path, and workflow
+   name are PINNED IN THE CONSUMER (the `TRUSTED_CLAIMS_PRODUCER_*`
+   constants in `src/claimsProducerHandoff.ts`) — the workflow env vars
+   (`GY_CLAIMS_PRODUCER_REPO`, `GY_CLAIMS_PRODUCER_WORKFLOW`,
+   `GY_CLAIMS_ARTIFACT_NAME`) and CLI flags are declarations that must
+   match the pins, never trust inputs. The pinned values are lock-step
+   with the companion workflow's `name:` and enforced by
+   `test/claimsReview.test.ts` and `test/claimsProducerHandoff.test.ts`.
 5. Failures are reported in the step log and the job fails; no partial
    publication state can exist (the handoff performs zero writes).
 

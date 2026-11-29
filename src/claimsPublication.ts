@@ -56,6 +56,15 @@ import {
   verifyClaimsArtifactBytes,
   CLAIMS_ARTIFACT_FORMAT_VERSION,
 } from "./claimsArtifact.js";
+import {
+  TRUSTED_CLAIMS_PRODUCER_REPO,
+  TRUSTED_CLAIMS_PRODUCER_BRANCH,
+  TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
+  TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
+  PINNED_CLAIMS_PRODUCER_IDENTITY,
+  assertVerifierIssuedClaimsHandoff,
+  type ClaimsProducerHandoffResult,
+} from "./claimsProducerHandoff.js";
 
 // ─── Namespaces ────────────────────────────────────────────────────────────
 
@@ -487,6 +496,224 @@ export interface ClaimsPublicationInput {
   producer: { identity: string; version: string };
   /** Wall-clock publication stamp (unix ms). */
   publishedAtUnixMs: number;
+  /**
+   * P125-01: the VERIFIED trusted-producer evidence from the validated
+   * handoff result (`fetchVerifiedClaimsArtifact`) — REQUIRED. The
+   * publication validates it against the consumer's trust pins, binds it
+   * to the exact source commit and the exact artifact bytes, and persists
+   * it VERBATIM in the immutable publication manifest. A missing,
+   * malformed, or self-inconsistent value (or one that disagrees with the
+   * pins / the request itself) prevents publication. Caller declarations,
+   * environment variables, and any other untrusted source are NOT valid
+   * substitutes — every persisted value must originate from the validated
+   * handoff.
+   */
+  trustedProducer: ClaimsTrustedProducerEvidence;
+  /**
+   * P125-01 (R1): the ORIGINAL verified handoff result from
+   * `fetchVerifiedClaimsArtifact()` — the sole source of truth for every
+   * persisted provenance field. The publication accepts `trustedProducer`
+   * above ONLY when it matches `claimsTrustedProducerEvidenceFromHandoff(
+   * verifiedHandoff)` field-for-field, and the immutable manifest persists
+   * the handoff-derived record itself — so a caller-supplied evidence
+   * replacement, a CLI declaration, or an environment variable can never
+   * reach the persisted provenance, even with syntactically valid values.
+   *
+   * P125-01 (R1-02): this MUST be the authentic, SEALED, verifier-issued
+   * object returned by `fetchVerifiedClaimsArtifact()`. Authenticity is
+   * enforced at RUNTIME via a module-private verifier-issued identity: a
+   * hand-constructed, spread-cloned, structured-cloned, or
+   * serialized/deserialized lookalike — no matter how complete — is refused
+   * before any publication side effect, and the sealed handoff cannot be
+   * mutated between verification and publication.
+   */
+  verifiedHandoff: ClaimsProducerHandoffResult;
+}
+
+/**
+ * P125-01: the verified trusted-producer provenance the publication
+ * persists in the immutable manifest (asset `claims-artifact-manifest.json`).
+ * Produced exclusively by `claimsTrustedProducerEvidenceFromHandoff()` from
+ * a validated handoff result — never assembled from CLI arguments or env.
+ */
+export interface ClaimsTrustedProducerEvidence {
+  /** The run's repository identity (validated === the trusted producer repo). */
+  producerRepo: string;
+  /** The run's source (head) repository identity (validated — fork context rejected). */
+  headRepo: string;
+  /** The GitHub-authoritative branch the run executed against (validated === main). */
+  branch: string;
+  /** The immutable numeric workflow id (validated === the registry record id). */
+  workflowId: number;
+  /** The workflow file path (validated === the pinned path, run + registry). */
+  workflowPath: string;
+  /** The validated workflow-run path ref (refs/heads/main / main). */
+  workflowRef: string;
+  /** The GitHub-authoritative registry workflow name (validated === the pin). */
+  workflowName: string;
+  /** The producer Actions run id (validated + artifact run-binding). */
+  runId: number;
+  /** The exact producer source commit SHA (validated === the requested sourceCommit). */
+  sourceSha: string;
+  /** The Actions artifact database id the verified bytes were retrieved from. */
+  artifactId: number;
+  /** The artifact name (=== the pinned artifact name). */
+  artifactName: string;
+  /** sha256 over the VERIFIED artifact bytes (cross-checked at publication). */
+  artifactSha256: string;
+  /** Byte length of the VERIFIED artifact (cross-checked at publication). */
+  artifactByteLength: number;
+  /** Byte length of the downloaded artifact ZIP (the API-recorded size). */
+  artifactZipByteLength: number;
+}
+
+const HEX64_RE = /^[0-9a-f]{64}$/;
+
+/**
+ * P125-01: map a VALIDATED handoff result into the publication's
+ * trusted-producer evidence. This is the ONLY sanctioned constructor of
+ * `ClaimsTrustedProducerEvidence`: every value below originates from the
+ * handoff's GitHub-authoritative validation, never from a CLI declaration,
+ * environment variable, or caller-supplied replacement.
+ */
+export function claimsTrustedProducerEvidenceFromHandoff(handoff: ClaimsProducerHandoffResult): ClaimsTrustedProducerEvidence {
+  return {
+    producerRepo: handoff.trustedProducer.repo,
+    headRepo: handoff.trustedProducer.headRepo,
+    branch: handoff.trustedProducer.branch,
+    workflowId: handoff.trustedProducer.workflowId,
+    workflowPath: handoff.trustedProducer.workflowPath,
+    workflowRef: handoff.trustedProducer.workflowRef,
+    workflowName: handoff.trustedProducer.workflowName,
+    runId: handoff.trustedProducer.runId,
+    sourceSha: handoff.trustedProducer.sourceSha,
+    artifactId: handoff.artifactId,
+    artifactName: handoff.artifactName,
+    artifactSha256: handoff.artifactSha256Hex,
+    artifactByteLength: handoff.bytes.byteLength,
+    artifactZipByteLength: handoff.artifactZipByteLength,
+  };
+}
+
+/**
+ * P125-01 (R1): every persisted provenance field. The evidence record must
+ * carry EXACTLY these fields — an unexpected field is rejected, and every
+ * one of them is bound field-for-field to the ORIGINAL verified handoff
+ * result (`claimsTrustedProducerEvidenceFromHandoff(verifiedHandoff)`).
+ */
+const TRUSTED_PRODUCER_EVIDENCE_KEYS = [
+  "producerRepo",
+  "headRepo",
+  "branch",
+  "workflowId",
+  "workflowPath",
+  "workflowRef",
+  "workflowName",
+  "runId",
+  "sourceSha",
+  "artifactId",
+  "artifactName",
+  "artifactSha256",
+  "artifactByteLength",
+  "artifactZipByteLength",
+] as const;
+
+/**
+ * P125-01 (R1): fail-closed validation of the trusted-producer evidence
+ * before ANY publication side effect. Checks the structure (missing/
+ * malformed → refuse), binds the evidence to the CONSUMER'S TRUST PINS (a
+ * caller- or env-supplied identity cannot substitute a different
+ * repository, branch, or workflow — the pinned values win), binds the
+ * evidence to THIS publication (source commit + exact artifact bytes), and
+ * — the R1 trust boundary — binds EVERY persisted provenance field
+ * field-for-field to the ORIGINAL verified handoff result. A
+ * syntactically valid, pin-passing caller replacement that disagrees with
+ * the verified handoff on ANY field (including workflowRef, workflowId,
+ * runId, artifactId, artifactName, artifactZipByteLength — which the pins
+ * and the artifact binding do not cover) is rejected, as is an evidence
+ * record carrying unexpected fields. The verified handoff result is the
+ * sole source of truth for the persisted provenance.
+ */
+export function validateClaimsTrustedProducerEvidence(
+  evidence: ClaimsTrustedProducerEvidence,
+  verifiedHandoff: ClaimsProducerHandoffResult,
+  args: { sourceCommit: string; artifactSha256: string; artifactByteLength: number },
+): void {
+  const bad = (what: string): ClaimsPublicationError =>
+    new ClaimsPublicationError(
+      `trusted-producer evidence is missing or malformed: ${what} — publication refuses to proceed without VERIFIED producer provenance (P125-01)`,
+    );
+  if (typeof evidence !== "object" || evidence === null || Array.isArray(evidence)) {
+    throw bad("the evidence record itself is not an object");
+  }
+  const e = evidence as unknown as Record<string, unknown>;
+  // Structural checks — every field present, correctly typed, non-empty.
+  for (const key of ["producerRepo", "headRepo", "branch", "workflowPath", "workflowRef", "workflowName", "artifactName"] as const) {
+    if (typeof e[key] !== "string" || (e[key] as string).length === 0) throw bad(`${key} must be a non-empty string`);
+  }
+  for (const key of ["workflowId", "runId", "artifactId", "artifactByteLength", "artifactZipByteLength"] as const) {
+    const n = e[key];
+    if (typeof n !== "number" || !Number.isSafeInteger(n) || n <= 0) throw bad(`${key} must be a positive safe integer (got ${String(n)})`);
+  }
+  if (typeof e.sourceSha !== "string" || !/^[0-9a-f]{40}$/.test(e.sourceSha)) throw bad("sourceSha must be a 40-hex Git commit SHA");
+  if (typeof e.artifactSha256 !== "string" || !HEX64_RE.test(e.artifactSha256)) throw bad("artifactSha256 must be a 64-hex digest");
+  // Bind the evidence to the CONSUMER'S TRUST PINS. The pins are code
+  // constants — a caller-supplied or env-declared identity cannot override
+  // them here any more than in the handoff itself.
+  if (e.producerRepo !== TRUSTED_CLAIMS_PRODUCER_REPO) {
+    throw bad(`producerRepo ${JSON.stringify(e.producerRepo)} is not the trusted producer repository ${JSON.stringify(TRUSTED_CLAIMS_PRODUCER_REPO)}`);
+  }
+  if (e.headRepo !== TRUSTED_CLAIMS_PRODUCER_REPO) {
+    throw bad(`headRepo ${JSON.stringify(e.headRepo)} is not the trusted producer repository ${JSON.stringify(TRUSTED_CLAIMS_PRODUCER_REPO)}`);
+  }
+  if (e.branch !== TRUSTED_CLAIMS_PRODUCER_BRANCH) {
+    throw bad(`branch ${JSON.stringify(e.branch)} is not the trusted producer branch ${JSON.stringify(TRUSTED_CLAIMS_PRODUCER_BRANCH)}`);
+  }
+  if (e.workflowPath !== TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH) {
+    throw bad(`workflowPath ${JSON.stringify(e.workflowPath)} is not the pinned workflow path ${JSON.stringify(TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH)}`);
+  }
+  if (e.workflowName !== TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME) {
+    throw bad(`workflowName ${JSON.stringify(e.workflowName)} is not the pinned workflow name ${JSON.stringify(TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME)}`);
+  }
+  // Bind the evidence to THIS publication request.
+  if (e.sourceSha !== args.sourceCommit) {
+    throw new ClaimsPublicationError(
+      `trusted-producer evidence sourceSha ${e.sourceSha} does not match the publication sourceCommit ${args.sourceCommit} — provenance binding mismatch (P125-01)`,
+    );
+  }
+  // Bind the evidence to the EXACT artifact bytes being published.
+  if (e.artifactSha256 !== args.artifactSha256) {
+    throw new ClaimsPublicationError(
+      `trusted-producer evidence artifact digest ${e.artifactSha256} does not match the digest of the bytes being published ${args.artifactSha256} — ARTIFACT/EVIDENCE MISMATCH (P125-01)`,
+    );
+  }
+  if (e.artifactByteLength !== args.artifactByteLength) {
+    throw new ClaimsPublicationError(
+      `trusted-producer evidence artifact byte length ${e.artifactByteLength} does not match the bytes being published (${args.artifactByteLength}) — ARTIFACT/EVIDENCE MISMATCH (P125-01)`,
+    );
+  }
+  // R1: the evidence must carry EXACTLY the canonical provenance fields —
+  // an unexpected (extra) field is rejected, never silently dropped.
+  for (const key of Object.keys(evidence)) {
+    if (!(TRUSTED_PRODUCER_EVIDENCE_KEYS as readonly string[]).includes(key)) {
+      throw bad(`unexpected evidence field ${JSON.stringify(key)} — the provenance record must carry exactly the verified handoff fields`);
+    }
+  }
+  // R1: bind EVERY persisted provenance field to the ORIGINAL verified
+  // handoff result. The verified handoff is the sole source of truth: a
+  // caller-supplied evidence object that passes the structural checks, the
+  // pins, and the artifact binding but disagrees with the verified handoff
+  // on ANY field is refused — including fields the pins and the artifact
+  // binding do not individually cover (workflowRef, workflowId, runId,
+  // artifactId, artifactName, artifactZipByteLength).
+  const expected = claimsTrustedProducerEvidenceFromHandoff(verifiedHandoff);
+  for (const key of TRUSTED_PRODUCER_EVIDENCE_KEYS) {
+    if (e[key] !== expected[key]) {
+      throw bad(
+        `${key} ${JSON.stringify(e[key])} does not match the verified handoff result ${JSON.stringify(expected[key])} — every persisted provenance field must come from the ORIGINAL verified handoff`,
+      );
+    }
+  }
 }
 
 export interface ClaimsSequenceResult {
@@ -496,6 +723,8 @@ export interface ClaimsSequenceResult {
   /** The digest of the exact published artifact bytes. */
   artifactSha256: string;
   artifactByteLength: number;
+  /** P125-01: the validated trusted-producer evidence persisted in the manifest. */
+  trustedProducer: ClaimsTrustedProducerEvidence;
 }
 
 /** `claims-artifact-prod-<stamp>-<commit12>` from the publication stamp + commit. */
@@ -507,6 +736,125 @@ export function claimsVersionedTag(publishedAtUnixMs: number, sourceCommit: stri
     `T${pad(d.getUTCHours(), 2)}${pad(d.getUTCMinutes(), 2)}${pad(d.getUTCSeconds(), 2)}Z`;
   const commit12 = /^[0-9a-f]{40}$/.test(sourceCommit) ? sourceCommit.slice(0, 12) : "notrack";
   return `claims-artifact-prod-${stamp}-${commit12}`;
+}
+
+/**
+ * P125-01 (R1-05): the OWNED producer-metadata record the publication
+ * sequence persists. Produced exclusively by `ownPinnedProducerMetadata()`
+ * from validated primitive values — never the caller's object.
+ */
+interface OwnedProducerMetadata {
+  readonly identity: string;
+  readonly version: string;
+}
+
+/**
+ * P125-01 (R1-05): validate the caller-supplied producer metadata and
+ * return an OWNED, FROZEN record built from the validated primitive
+ * values. The caller's object is NEVER read again after this call — not
+ * for the manifest, not for the pointer, not for serialization.
+ *
+ * WHY NOT THE CALLER'S OBJECT: the R1-04 gate validated
+ * `input.producer.identity` with one property read, but the manifest and
+ * the stable pointer were later built from the ORIGINAL caller-controlled
+ * object — every subsequent read (including `JSON.stringify` of the
+ * manifest and the pointer) re-invoked caller-controlled behavior. An
+ * accessor-backed `identity` could pass the validation read and return a
+ * different value at serialization time; an accessor-backed `version`
+ * could mutate `identity` in between. Time-of-check/time-of-use.
+ *
+ * THE INPUT BOUNDARY (and its honest limits):
+ *   1. Structural shape — a plain object; arrays, primitives, null, and
+ *      non-objects are refused.
+ *   2. Prototype boundary — the record's prototype must be exactly
+ *      `Object.prototype`. Class instances, `Object.create`-derived
+ *      records, and namespace objects may carry inherited accessors or
+ *      overridden behavior and are refused outright.
+ *   3. EXACT own-key set — `Reflect.ownKeys` (which includes
+ *      non-enumerable properties and symbols) must be exactly
+ *      `identity` + `version`; anything else is an unsupported shape.
+ *   4. ACCESSOR REJECTION WITHOUT INVOCATION — each property is inspected
+ *      through `Object.getOwnPropertyDescriptor`; any getter/setter is
+ *      refused before it can run. Incomplete descriptors (missing
+ *      `writable`/`enumerable`/`configurable` — which a fabricated
+ *      descriptor would produce) and non-enumerable descriptors are
+ *      refused too.
+ *   5. SINGLE-READ CAPTURE — the captured value is `descriptor.value`, the
+ *      one value this validation sees. For a genuine object that IS the
+ *      stored property value; for a hostile Proxy whose `get` trap lies
+ *      about its own descriptor, the descriptor's value is still the ONLY
+ *      value captured, validated, and persisted — validation and use are
+ *      the same read, so there is no second read to race. HONEST LIMIT: a
+ *      Proxy can fabricate its descriptors, and ordinary reflection cannot
+ *      reliably identify one — the boundary therefore does NOT claim to
+ *      detect proxies; it guarantees only that the value validated is the
+ *      exact value persisted (single-read capture semantics), which is the
+ *      invariant a publication boundary needs.
+ *   6. Value validation — identity must equal the authoritative pinned
+ *      constant; version must satisfy the existing non-empty-string
+ *      contract (no new versioning policy).
+ *   7. OWNERSHIP — the returned record is newly allocated from primitive
+ *      strings and frozen. Runtime immutability comes from OWNERSHIP (no
+ *      alias to the caller's object is retained) plus `Object.freeze` —
+ *      never from a TypeScript type, a `readonly` annotation, a shallow
+ *      copy, or a caller-provided frozen object.
+ */
+function ownPinnedProducerMetadata(producer: unknown): OwnedProducerMetadata {
+  const refuse = (what: string): ClaimsPublicationError =>
+    new ClaimsPublicationError(
+      `malformed producer metadata: ${what} — publication refuses unsupported producer records (P125-01)`,
+    );
+  // 1. Structural shape.
+  if (typeof producer !== "object" || producer === null || Array.isArray(producer)) {
+    throw refuse("the producer record itself is not a plain object");
+  }
+  // 2. Prototype boundary: exactly Object.prototype.
+  if (Object.getPrototypeOf(producer) !== Object.prototype) {
+    throw refuse(
+      "the producer record must be a plain object (prototype Object.prototype; inherited, class-based, or exotic records are refused)",
+    );
+  }
+  // 3. EXACT own-key set — including non-enumerable properties and symbols.
+  const keys = Reflect.ownKeys(producer);
+  if (keys.length !== 2 || !keys.includes("identity") || !keys.includes("version")) {
+    const unexpected = keys.filter((k) => k !== "identity" && k !== "version").map(String);
+    throw refuse(
+      unexpected.length > 0
+        ? `unexpected producer properties ${unexpected.map((k) => JSON.stringify(k)).join(", ")} — the record must carry exactly the own properties identity and version`
+        : "the producer record must carry exactly the own properties identity and version",
+    );
+  }
+  // 4 + 5. Descriptor-level, single-read capture. Accessors are rejected
+  // WITHOUT invocation; the captured value is descriptor.value — the value
+  // validated IS the value persisted.
+  const capture = (key: "identity" | "version"): string => {
+    const desc = Object.getOwnPropertyDescriptor(producer, key);
+    if (!desc) throw refuse(`${key} is missing`);
+    if (typeof desc.get === "function" || typeof desc.set === "function" || typeof desc.value !== "string") {
+      throw refuse(
+        `${key} must be a plain own data property holding a string — accessor-backed or non-string producer metadata is refused`,
+      );
+    }
+    if (typeof desc.writable !== "boolean" || desc.enumerable !== true || typeof desc.configurable !== "boolean") {
+      throw refuse(
+        `${key} must be a complete, enumerable own data property (incomplete or non-enumerable descriptors are refused)`,
+      );
+    }
+    return desc.value;
+  };
+  const identity = capture("identity");
+  const version = capture("version");
+  // 6. Value validation against the authoritative pins.
+  if (identity !== PINNED_CLAIMS_PRODUCER_IDENTITY) {
+    throw new ClaimsPublicationError(
+      `producer identity ${JSON.stringify(identity)} does not match the pinned producer identity ${JSON.stringify(PINNED_CLAIMS_PRODUCER_IDENTITY)} — refusing publication (P125-01)`,
+    );
+  }
+  if (version.length === 0) {
+    throw refuse(`producer version must be a non-empty string (got ${JSON.stringify(version)})`);
+  }
+  // 7. Owned, frozen record — the caller's object is never read again.
+  return Object.freeze({ identity, version });
 }
 
 /**
@@ -558,7 +906,48 @@ export async function runClaimsPublicationSequence(opts: {
 }): Promise<ClaimsSequenceResult> {
   const { store, input } = opts;
   const executed: ClaimsPublicationStep[] = [];
-  const artifactBytes = input.artifactBytes;
+
+  // ── P125-01 (R1-02): the verifier-issued handoff authenticity gate ──
+  // Runs FIRST — before even read-only store interaction, and long before
+  // the first publication write — and refuses with ZERO side effects:
+  //   * a hand-crafted, spread-cloned, structured-cloned, or
+  //     serialized/deserialized handoff that was never issued by the
+  //     verifier (`fetchVerifiedClaimsArtifact`),
+  //   * a verifier-issued handoff whose metadata immutability invariant
+  //     was violated, or
+  //   * a verifier-issued handoff whose exposed artifact bytes no longer
+  //     hash to the digest recorded at verification time.
+  assertVerifierIssuedClaimsHandoff(input.verifiedHandoff);
+
+  // ── P125-01 (R1-05): OWNED, IMMUTABLE PRODUCER METADATA at the
+  // publication boundary ──
+  // `input.producer` is CALLER-SUPPLIED metadata that the sequence
+  // persists into the immutable manifest and the stable pointer. The R1-04
+  // gate validated one property READ of it but later embedded the ORIGINAL
+  // caller-controlled object into both artifacts — a time-of-check/
+  // time-of-use gap (an accessor could pass validation and serialize a
+  // different, never-validated identity). This gate replaces that read:
+  // it validates the record's shape, descriptors, and values (accessors
+  // rejected WITHOUT invocation, single-read capture) and returns an OWNED
+  // FROZEN record that is the ONLY producer metadata used from here on —
+  // for the manifest, for the pointer, and at serialization time. The
+  // caller's object is never read again. The check runs here, BEFORE any
+  // store interaction (including read-only lookups) and long before the
+  // first publication write, so invalid metadata is refused with ZERO side
+  // effects. The CLI's own pinned-identity validation is retained upstream
+  // as defense in depth, but it is NOT the trust boundary: this
+  // in-sequence check is.
+  const ownedProducer = ownPinnedProducerMetadata(input.producer);
+
+  // P125-01 (R1-02): OWNED-BYTE SNAPSHOT at the trust boundary. Every
+  // later step of this sequence — claims-grade validation, digest,
+  // evidence binding, manifest, draft upload, read-back, release
+  // verification — refers to THIS defensive copy, taken once, here. No
+  // retained alias to the caller's buffer (including `verifiedHandoff.bytes`)
+  // can diverge the published bytes from the verified bytes after this
+  // point: mutating an alias has no effect on the bytes this sequence
+  // validates, digests, and uploads.
+  const artifactBytes = Uint8Array.from(input.artifactBytes);
 
   // D4 review: source identity is REQUIRED before any network write. A
   // publication that cannot name the exact commit it publishes from is
@@ -568,6 +957,13 @@ export async function runClaimsPublicationSequence(opts: {
       `sourceCommit must be a real 40-hex Git commit SHA for publication (got ${JSON.stringify(input.sourceCommit)}) — resolve and validate the commit before publishing`,
     );
   }
+
+  // P125-01: the VERIFIED trusted-producer evidence is REQUIRED and is
+  // validated against the trust pins, the request's source commit, and the
+  // exact artifact bytes BEFORE any publication side effect (the first
+  // write is create-draft-release below). Missing, malformed,
+  // self-inconsistent, or pin-disagreeing evidence prevents publication
+  // with ZERO side effects.
 
   // Identify the previous last-known-good pointer FIRST (rollback ref).
   const previousRefSha = await store.stableRefSha();
@@ -593,6 +989,22 @@ export async function runClaimsPublicationSequence(opts: {
   const artifactByteLength = artifactBytes.byteLength;
   executed.push("compute-digest");
 
+  // P125-01 (R1): validate the VERIFIED trusted-producer evidence now that
+  // the exact artifact digest is known — still BEFORE any publication side
+  // effect (draft creation below is the first write). Structural checks,
+  // trust-pin binding, source-commit binding, artifact binding, and the
+  // field-for-field binding of EVERY provenance field to the ORIGINAL
+  // verified handoff result all fail closed here with ZERO side effects.
+  validateClaimsTrustedProducerEvidence(input.trustedProducer, input.verifiedHandoff, {
+    sourceCommit: input.sourceCommit,
+    artifactSha256,
+    artifactByteLength,
+  });
+  // R1: the record persisted in the immutable manifest is derived from the
+  // VERIFIED handoff result itself — never from the caller-passed evidence
+  // object (which is only accepted when it matches this record exactly).
+  const persistedEvidence = claimsTrustedProducerEvidenceFromHandoff(input.verifiedHandoff);
+
   // The manifest records the immutable identity (verified against bytes).
   const manifest = {
     manifestSchema: "graveyield.claims-artifact-manifest.v1",
@@ -606,8 +1018,17 @@ export async function runClaimsPublicationSequence(opts: {
       snapshotSlot: verified.snapshotSlot,
       merkleRoot: verified.rootHex,
       leafCount: verified.leafCount,
-      producer: input.producer,
+      // P125-01 (R1-05): the OWNED, FROZEN producer record derived from the
+      // validated metadata — the caller's object is never serialized.
+      producer: ownedProducer,
     },
+    // P125-01 (R1): the VERIFIED trusted-producer provenance, persisted
+    // VERBATIM from the verified handoff result. Every value originates
+    // from the validated handoff (validated above against the trust pins,
+    // the source commit, the exact artifact bytes, and — field-for-field —
+    // the verified handoff result itself) — never from CLI declarations,
+    // environment variables, or a caller-supplied evidence replacement.
+    trustedProducer: persistedEvidence,
     sourceCommit: input.sourceCommit,
     publishedAtUnixMs: input.publishedAtUnixMs,
   };
@@ -632,7 +1053,9 @@ export async function runClaimsPublicationSequence(opts: {
     lpMint: verified.artifact.lp_mint,
     snapshotSlot: verified.snapshotSlot,
     merkleRoot: verified.rootHex,
-    producer: input.producer,
+    // P125-01 (R1-05): the SAME owned record the manifest carries — one
+    // validated source for every persisted producer identity.
+    producer: ownedProducer,
     previous: previous === null ? null : { versionedTag: previous.versionedTag, tagObjectSha: previous.tagObjectSha },
   });
 
@@ -775,7 +1198,7 @@ export async function runClaimsPublicationSequence(opts: {
     }
   }
 
-  return { executed, activatedTag: tag, previous, artifactSha256, artifactByteLength };
+  return { executed, activatedTag: tag, previous, artifactSha256, artifactByteLength, trustedProducer: persistedEvidence };
 }
 
 /**

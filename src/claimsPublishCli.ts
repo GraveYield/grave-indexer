@@ -25,6 +25,12 @@
 // `--handoff-only` runs the verification pipeline and exits WITHOUT any
 // publication side effect (used by the workflow's pre-flight step).
 //
+// P125-01: --producer-repo and --producer-workflow are DECLARATIONS, not
+// trust inputs. The consumer enforces the trusted producer identity
+// itself (repository, trusted branch `main`, workflow path/id — see the
+// TRUSTED_CLAIMS_PRODUCER_* pins in src/claimsProducerHandoff.ts) and
+// rejects any declaration that disagrees with it before any network call.
+//
 // The GitHub token is read from GY_CLAIMS_GITHUB_TOKEN (or GITHUB_TOKEN)
 // and is NEVER printed, echoed, or included in error output.
 //
@@ -37,11 +43,17 @@
 // a same-repo rehearsal). The two concerns are never swapped silently:
 
 import { GitHubClaimsReleaseStore } from "./claimsGitHubStore.js";
-import { runClaimsPublicationSequence, ClaimsPublicationError } from "./claimsPublication.js";
+import {
+  runClaimsPublicationSequence,
+  ClaimsPublicationError,
+  claimsTrustedProducerEvidenceFromHandoff,
+} from "./claimsPublication.js";
 import {
   CLAIMS_PRODUCER_ARTIFACT_NAME,
   DEFAULT_CLAIMS_PRODUCER_REPO,
   PINNED_CLAIMS_PRODUCER_IDENTITY,
+  TRUSTED_CLAIMS_PRODUCER_REPO,
+  TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
   fetchVerifiedClaimsArtifact,
   publishVerifiedProducerArtifact,
   type ClaimsProducerExpectations,
@@ -84,11 +96,25 @@ function parseArgs(argv: string[]): Args {
       `--producer-identity ${JSON.stringify(producerIdentity)} does not match the pinned producer identity ${JSON.stringify(PINNED_CLAIMS_PRODUCER_IDENTITY)}`,
     );
   }
+  const producerRepo = argOf("--producer-repo") ?? DEFAULT_CLAIMS_PRODUCER_REPO;
+  // P125-01: declaration only — the consumer enforces the trusted repo.
+  if (producerRepo !== TRUSTED_CLAIMS_PRODUCER_REPO) {
+    throw new ClaimsPublicationError(
+      `--producer-repo ${JSON.stringify(producerRepo)} is not the trusted producer repository ${JSON.stringify(TRUSTED_CLAIMS_PRODUCER_REPO)}`,
+    );
+  }
+  const producerWorkflowName = argOf("--producer-workflow") ?? missing("--producer-workflow");
+  // P125-01: declaration only — the consumer enforces the pinned identity.
+  if (producerWorkflowName !== TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME) {
+    throw new ClaimsPublicationError(
+      `--producer-workflow ${JSON.stringify(producerWorkflowName)} is not the pinned producer workflow ${JSON.stringify(TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME)}`,
+    );
+  }
   return {
     repo: argOf("--repo") ?? missing("--repo"),
     producerRunId,
-    producerRepo: argOf("--producer-repo") ?? DEFAULT_CLAIMS_PRODUCER_REPO,
-    producerWorkflowName: argOf("--producer-workflow") ?? missing("--producer-workflow"),
+    producerRepo,
+    producerWorkflowName,
     artifactName: argOf("--artifact-name") ?? CLAIMS_PRODUCER_ARTIFACT_NAME,
     sourceCommit: argOf("--source-commit") ?? missing("--source-commit"),
     producerIdentity,
@@ -137,30 +163,41 @@ async function main(): Promise<number> {
         artifactId: handoff.artifactId,
         artifactName: handoff.artifactName,
         artifactSha256: handoff.artifactSha256Hex,
+        artifactZipByteLength: handoff.artifactZipByteLength,
         runHeadSha: handoff.runHeadSha,
+        trustedProducer: handoff.trustedProducer,
       })}\n`,
     );
     return 0;
   }
 
   const store = new GitHubClaimsReleaseStore({ repo: args.repo, token });
+  // P125-01 evidence propagation (R1): the publish callback receives the
+  // TYPED handoff result. The trusted-producer evidence persisted in the
+  // immutable manifest is derived EXCLUSIVELY from that validated result
+  // via `claimsTrustedProducerEvidenceFromHandoff()` — never from the CLI
+  // arguments, environment variables, or any other caller-supplied source.
+  // The same handoff result is passed as `verifiedHandoff`, the sole source
+  // of truth the publication binds every persisted provenance field to.
   const result = await publishVerifiedProducerArtifact({
     token: producerToken,
     expectations,
-    publish: (artifactBytes) =>
+    publish: (handoff) =>
       runClaimsPublicationSequence({
         store,
         input: {
-          artifactBytes,
+          artifactBytes: handoff.bytes,
           sourceCommit: args.sourceCommit,
           producer: { identity: args.producerIdentity, version: args.producerVersion },
           publishedAtUnixMs: Date.now(),
+          trustedProducer: claimsTrustedProducerEvidenceFromHandoff(handoff),
+          verifiedHandoff: handoff,
         },
       }),
   });
   // Result JSON carries NO secret material (digests, tags, pointers only).
   process.stdout.write(
-    `${JSON.stringify({ ok: true, activatedTag: result.activatedTag, artifactSha256: result.artifactSha256, artifactByteLength: result.artifactByteLength, executed: result.executed })}\n`,
+    `${JSON.stringify({ ok: true, activatedTag: result.activatedTag, artifactSha256: result.artifactSha256, artifactByteLength: result.artifactByteLength, trustedProducer: result.trustedProducer, executed: result.executed })}\n`,
   );
   return 0;
 }
