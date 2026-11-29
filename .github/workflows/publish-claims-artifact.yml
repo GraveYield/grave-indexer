@@ -148,6 +148,18 @@ jobs:
         env:
           GY_CLAIMS_PRODUCER_GITHUB_TOKEN: ${{ secrets.GY_CLAIMS_PRODUCER_TOKEN }}
           GY_CLAIMS_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # D5 — INDEPENDENT SNAPSHOT REVALIDATION (fail-closed, no skip
+          # path): the publication sequence re-derives the complete holder
+          # set, balances, total supply, UNCX lock/custody evidence, and
+          # the Merkle root/proofs from THIS endpoint and refuses any
+          # artifact that does not reproduce. OPERATIONAL REQUIREMENT:
+          # this MUST be a genuinely independent RPC provider — a second
+          # request to the producer's SNAPSHOTTER_RPC_URL endpoint, or to
+          # the same underlying provider, is NOT independent evidence. The
+          # URL is never logged; only its safe endpoint kind is recorded in
+          # the revalidation evidence (release asset
+          # claims-artifact-revalidation.json).
+          GY_REVALIDATION_RPC_URL: ${{ secrets.GY_REVALIDATION_RPC_URL }}
           CLAIMS_PRODUCER_RUN_ID: ${{ inputs.producer_run_id }}
           CLAIMS_SOURCE_COMMIT: ${{ inputs.source_commit }}
           CLAIMS_PRODUCER_IDENTITY: ${{ inputs.producer_identity }}

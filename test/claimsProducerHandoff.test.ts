@@ -57,6 +57,7 @@ import {
   type ClaimsProducerHandoffResult,
 } from "../src/claimsProducerHandoff.js";
 import { fetchVerifiedClaimsArtifactViaTestHarness } from "./claimsHandoffTestHarness.js";
+import { passingRevalidationGate } from "./revalidationTestGate.js";
 import {
   claimsTrustedProducerEvidenceFromHandoff,
   parseClaimsPointer,
@@ -279,9 +280,12 @@ function mockGithub(opts?: {
   zip?: Uint8Array;
   zipStatus?: number;
   redirect?: boolean;
+  /** R4: the governed sink-ledger run artifact (served as artifact id 9002). */
+  ledgerZip?: Uint8Array | null;
 }): { fetchImpl: typeof fetch; requests: Array<{ method: string; path: string }> } {
   const requests: Array<{ method: string; path: string }> = [];
   const zip = opts?.zip ?? buildZip([{ name: CLAIMS_PRODUCER_ARTIFACT_NAME, data: Buffer.from(validArtifactText(), "utf8") }]);
+  const ledgerZip = opts?.ledgerZip ?? null;
   const workflowRecord = opts?.workflow === null
     ? null
     : (opts?.workflow ?? trustedWorkflowRecord());
@@ -290,7 +294,19 @@ function mockGithub(opts?: {
     : (opts?.run ?? trustedRunRecord());
   const artifacts = opts?.artifacts === null
     ? []
-    : (opts?.artifacts ?? [trustedArtifactRecord(zip.length)]);
+    : (opts?.artifacts ?? [
+        trustedArtifactRecord(zip.length),
+        ...(ledgerZip !== null
+          ? [{
+              id: 9002,
+              name: "sink-ledger.json",
+              expired: false,
+              size_in_bytes: ledgerZip.length,
+              archive_download_url: `https://api.github.com/repos/${REPO}/actions/runs/${RUN_ID}/artifacts/9002/zip`,
+              workflow_run: { id: RUN_ID, head_sha: COMMIT, head_branch: BRANCH, workflow_id: WORKFLOW_ID },
+            }]
+          : []),
+      ]);
   const fetchImpl = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const method = (init?.method ?? "GET").toUpperCase();
@@ -323,6 +339,9 @@ function mockGithub(opts?: {
         return new Response(null, { status: 302, headers: { location: "https://blob.example/claims-artifact-zip" } });
       }
       return new Response(Buffer.from(zip), { status: 200 });
+    }
+    if (path === `/repos/${REPO}/actions/runs/${RUN_ID}/artifacts/9002/zip`) {
+      return new Response(Buffer.from(ledgerZip as Uint8Array), { status: 200 });
     }
     if (path === "/claims-artifact-zip" || path.startsWith("https://blob.example")) {
       return new Response(Buffer.from(zip), { status: 200 });
@@ -977,6 +996,7 @@ describe("P125-01: evidence propagation through the publication composition", ()
         // P125-01 (R1): the CLI passes the SAME verified handoff result as
         // the sole source of truth for the persisted provenance.
         verifiedHandoff: handoff,
+        revalidation: passingRevalidationGate(),
       },
     });
   }
@@ -1112,5 +1132,156 @@ describe("P125-01: evidence propagation through the publication composition", ()
       assert.deepEqual(await store.listTags(), [], `ZERO side effects (no draft/release) for: ${c.label}`);
       assert.equal(await store.stableRefSha(), null, `ZERO side effects (pointer untouched) for: ${c.label}`);
     }
+  });
+});
+
+// ── R4: governed sink-ledger transport across the producer handoff ──────────
+
+import { assertVerifierIssuedClaimsHandoff, CLAIMS_PRODUCER_SINK_LEDGER_ARTIFACT_NAME } from "../src/claimsProducerHandoff.js";
+
+/** The governed sink ledger document matching the sink-bearing artifact below. */
+function sinkLedgerBytes(): Buffer {
+  return Buffer.from(
+    JSON.stringify(
+      {
+        schema_version: 1,
+        ledger_id: "L1",
+        pool_address: POOL.toBase58(),
+        amm_program_id: AMM.toBase58(),
+        lp_mint: MINT.toBase58(),
+        entries: [
+          {
+            owner: key(0x30).toBase58(),
+            token_account: key(0x31).toBase58(),
+            lp_mint: MINT.toBase58(),
+            raw_balance: 500,
+            rationale: "owner-approved incinerator sink",
+            evidence_references: ["gy-evidence-001"],
+            approval_identities: ["owner-identity"],
+            independent_reviewer: "reviewer-identity",
+            approved_at: "2026-11-29T00:00:00Z",
+          },
+        ],
+      },
+      null,
+      2,
+    ) + "\n",
+    "utf8",
+  );
+}
+
+/** A claims artifact WITH one governed explicit_sink exclusion (entry_count 1). */
+function validSinkArtifactText(ledger: Uint8Array): string {
+  const holders = [
+    { owner: key(0x10), balance: 4_000n },
+    { owner: key(0x20), balance: 2_000n },
+  ].sort((a, b) => {
+    const ab = a.owner.toBytes(), bb = b.owner.toBytes();
+    for (let i = 0; i < 32; i++) if (ab[i] !== bb[i]) return (ab[i] ?? 0) - (bb[i] ?? 0);
+    return 0;
+  });
+  const tree = SnapshotMerkleTree.fromEntries(holders.map((h) => ({ owner: h.owner, lpBalance: h.balance })));
+  const slot = 123;
+  const sinkOwner = key(0x30);
+  const artifact: Record<string, unknown> = {
+    format_version: 2,
+    pool_address: POOL.toBase58(),
+    amm_program_id: AMM.toBase58(),
+    lp_mint: MINT.toBase58(),
+    snapshot_slot: slot,
+    lp_total_supply_at_snapshot: 6500,
+    merkle_root: Buffer.from(tree.root()).toString("hex"),
+    leaf_count: 2,
+    tree_depth: tree.treeDepth(),
+    entries: holders.map((h, i) => ({
+      owner: h.owner.toBase58(),
+      lp_balance: Number(h.balance),
+      leaf: Buffer.from(tree.leaf(i) ?? new Uint8Array()).toString("hex"),
+      proof: (tree.proof(i) ?? []).map((p) => Buffer.from(p).toString("hex")),
+    })),
+    reconciliation: { entries_total: 6000, sink_exclusions_total: 500, enumerated_total: 6500 },
+    exclusions: [{ owner: sinkOwner.toBase58(), lp_balance: 500, reason: "explicit_sink" }],
+    locked: { lock_records_seen: 0, total_locked: 0, attributions: [], custody: null },
+    provenance: {
+      sink_ledger: {
+        schema_version: 1,
+        ledger_id: "L1",
+        input_sha256: createHash("sha256").update(ledger).digest("hex"),
+        entry_count: 1,
+        sink_exclusions_total: 500,
+      },
+      lock_evidence: { source: "rpc", program_id: UNCX_RAYDIUM_AMM_V4_LOCKER_PROGRAM_ID, commitment: "confirmed", anchor_slot: slot, records_seen: 0, total_locked: 0 },
+    },
+  };
+  return JSON.stringify(artifact);
+}
+
+describe("R4: governed sink-ledger transport across the handoff", () => {
+  test("a sink-bearing artifact retrieves the ledger bytes from the SAME run, digest-bound", async () => {
+    const ledger = sinkLedgerBytes();
+    const artifactText = validSinkArtifactText(ledger);
+    const zip = buildZip([{ name: CLAIMS_PRODUCER_ARTIFACT_NAME, data: Buffer.from(artifactText, "utf8") }]);
+    const ledgerZip = buildZip([{ name: CLAIMS_PRODUCER_SINK_LEDGER_ARTIFACT_NAME, data: ledger }]);
+    const { fetchImpl, requests } = mockGithub({ zip, ledgerZip });
+    const result = await fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } });
+    assert.ok(result.sinkLedgerBytes instanceof Uint8Array, "the handoff carries the governed ledger bytes");
+    assert.deepEqual(Buffer.from(result.sinkLedgerBytes as Uint8Array).toString("utf8"), ledger.toString("utf8"));
+    assert.equal(result.sinkLedgerSha256Hex, createHash("sha256").update(ledger).digest("hex"));
+    // The ledger was downloaded from the SAME run's artifacts endpoint.
+    assert.ok(
+      requests.some((r) => r.path.endsWith("/artifacts/9002/zip")),
+      "the sink ledger is retrieved from the same producer run",
+    );
+  });
+
+  test("a sink-bearing artifact WITHOUT the ledger artifact fails closed", async () => {
+    const ledger = sinkLedgerBytes();
+    const artifactText = validSinkArtifactText(ledger);
+    const zip = buildZip([{ name: CLAIMS_PRODUCER_ARTIFACT_NAME, data: Buffer.from(artifactText, "utf8") }]);
+    const { fetchImpl } = mockGithub({ zip }); // no ledgerZip
+    await assert.rejects(
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
+      (e: ClaimsProducerHandoffError) => e.message.includes("sink-ledger.json") && e.message.includes("NO artifact"),
+    );
+  });
+
+  test("a DIFFERENT ledger (different digest) fails closed at the handoff", async () => {
+    const ledger = sinkLedgerBytes();
+    const artifactText = validSinkArtifactText(ledger);
+    const wrongLedger = Buffer.from(ledger.toString("utf8").replace("L1", "OTHER-LEDGER"), "utf8");
+    const zip = buildZip([{ name: CLAIMS_PRODUCER_ARTIFACT_NAME, data: Buffer.from(artifactText, "utf8") }]);
+    const ledgerZip = buildZip([{ name: CLAIMS_PRODUCER_SINK_LEDGER_ARTIFACT_NAME, data: wrongLedger }]);
+    const { fetchImpl } = mockGithub({ zip, ledgerZip });
+    await assert.rejects(
+      fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
+      (e: ClaimsProducerHandoffError) => e.message.includes("GOVERNED LEDGER MISMATCH"),
+    );
+  });
+
+  test("a no-sink artifact (entry_count 0) takes the explicit no-ledger path", async () => {
+    const artifactText = validArtifactText(); // sink_ledger provenance with entry_count 0
+    const zip = buildZip([{ name: CLAIMS_PRODUCER_ARTIFACT_NAME, data: Buffer.from(artifactText, "utf8") }]);
+    const { fetchImpl } = mockGithub({ zip }); // NO ledger artifact in the run
+    const result = await fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } });
+    assert.equal(result.sinkLedgerBytes, null);
+    assert.equal(result.sinkLedgerSha256Hex, null);
+  });
+
+  test("ledger bytes substituted AFTER verification are refused at the publication boundary", async () => {
+    const ledger = sinkLedgerBytes();
+    const artifactText = validSinkArtifactText(ledger);
+    const zip = buildZip([{ name: CLAIMS_PRODUCER_ARTIFACT_NAME, data: Buffer.from(artifactText, "utf8") }]);
+    const ledgerZip = buildZip([{ name: CLAIMS_PRODUCER_SINK_LEDGER_ARTIFACT_NAME, data: ledger }]);
+    const { fetchImpl } = mockGithub({ zip, ledgerZip });
+    // Mint through the PRODUCTION route (registered, sealed) so the
+    // publication-boundary authenticity gate applies exactly as in
+    // production.
+    const result = await withOfflineGithubFetch(fetchImpl, () => fetchVerifiedClaimsArtifact(handoffArgs()));
+    // The bytes VIEW is deliberately not frozen: a retained alias can mutate
+    // the ledger CONTENT in place — the digest recorded at verification time
+    // is the guard. Mutate through the retained alias and re-assert.
+    const ledgerView = result.sinkLedgerBytes as Uint8Array;
+    ledgerView[0] = (ledgerView[0] as number) ^ 0x01;
+    assert.throws(() => assertVerifierIssuedClaimsHandoff(result), /sink-ledger bytes no longer match/);
   });
 });

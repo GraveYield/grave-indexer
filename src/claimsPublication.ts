@@ -14,16 +14,23 @@
 // verification logic from claimsArtifact.ts):
 //
 //   1. validate-artifact        claims-grade verification over the exact bytes
-//   2. compute-digest           SHA-256 + byte length over the exact bytes
-//   3. create-draft-release     draft, unique versioned tag (duplicate aborts);
+//   2. revalidate-independent   D5: INDEPENDENT second-RPC revalidation of the
+//                               exact bytes (holder set, balances, supply,
+//                               locks/custody, Merkle root/proofs) — fail-closed,
+//                               produces the durable evidence record. Runs BEFORE
+//                               any publication side effect.
+//   3. compute-digest           SHA-256 + byte length over the exact bytes
+//   4. create-draft-release     draft, unique versioned tag (duplicate aborts);
 //                               NEVER the stable reference
-//   4. upload-draft-assets      artifact + checksum + manifest, to the draft
-//   5. verify-draft-readback    fetch back from the draft; digest + length +
-//                               checksum + FULL claims-grade re-verification
-//   6. publish-immutable-release   flip draft → published (--latest=false);
+//   5. upload-draft-assets      artifact + checksum + manifest + revalidation
+//                               evidence, to the draft
+//   6. verify-draft-readback    fetch back from the draft; digest + length +
+//                               checksum + FULL claims-grade re-verification +
+//                               evidence-asset byte equality
+//   7. publish-immutable-release   flip draft → published (--latest=false);
 //                                  the versioned identity is immutable from
 //                                  here (assets never re-uploaded)
-//   7. verify-versioned-release    fetch the assets from the VERSIONED
+//   8. verify-versioned-release    fetch the assets from the VERSIONED
 //                                  release and run the FULL pointer-identity
 //                                  verification BEFORE any stable-ref write
 //                                  (I-05 architecture: every content failure
@@ -31,12 +38,12 @@
 //                                  still untouched, so destructive rollback
 //                                  is needed only for failures of the ref
 //                                  move itself or of the post-move read)
-//   8. activate-stable-reference   pointer JSON into a NEW annotated tag
+//   9. activate-stable-reference   pointer JSON into a NEW annotated tag
 //                                  object, ONE ownership-checked ref update on
 //                                  `claims-artifact-prod` (previous
 //                                  last-known-good preserved on any
 //                                  earlier failure)
-//   9. verify-stable-reference     re-read the ref; pointer identity chain;
+//  10. verify-stable-reference     re-read the ref; pointer identity chain;
 //                                  fetch assets from the POINTER's versioned
 //                                  release; digest/length/checksum + claims
 //                                  verification again
@@ -57,6 +64,12 @@ import {
   CLAIMS_ARTIFACT_FORMAT_VERSION,
 } from "./claimsArtifact.js";
 import {
+  ClaimsRevalidationError,
+  validateRevalidationEvidenceBinding,
+  type ClaimsRevalidationEvidence,
+  type ClaimsRevalidationGate,
+} from "./claimsRevalidation.js";
+import {
   TRUSTED_CLAIMS_PRODUCER_REPO,
   TRUSTED_CLAIMS_PRODUCER_BRANCH,
   TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
@@ -75,6 +88,7 @@ export const CLAIMS_STABLE_REF = "claims-artifact-prod";
 export const CLAIMS_ARTIFACT_ASSET_NAME = "claims-artifact.json";
 export const CLAIMS_CHECKSUM_ASSET_NAME = "claims-artifact.sha256";
 export const CLAIMS_MANIFEST_ASSET_NAME = "claims-artifact-manifest.json";
+export const CLAIMS_REVALIDATION_ASSET_NAME = "claims-artifact-revalidation.json";
 
 /** The claims stable-pointer schema discriminator (distinct from the console-snapshot pointer). */
 export const CLAIMS_POINTER_SCHEMA = "graveyield.claims-artifact-stable-pointer.v1";
@@ -475,6 +489,7 @@ export class InMemoryClaimsReleaseStore implements ClaimsReleaseStore {
 
 export const CLAIMS_PUBLICATION_STEPS = [
   "validate-artifact",
+  "revalidate-independent",
   "compute-digest",
   "create-draft-release",
   "upload-draft-assets",
@@ -528,6 +543,17 @@ export interface ClaimsPublicationInput {
    * mutated between verification and publication.
    */
   verifiedHandoff: ClaimsProducerHandoffResult;
+  /**
+   * D5 — REQUIRED. The INDEPENDENT second-RPC revalidation gate. The
+   * sequence invokes it with the OWNED byte snapshot (the exact bytes every
+   * later step validates, digests, and uploads), refuses any gate result
+   * that is not field-for-field bound to THOSE bytes, and persists the
+   * evidence as a fourth release asset. A gate that is absent, throws, or
+   * reports evidence for a different artifact prevents publication with
+   * ZERO side effects. There is no bypass: production publications run
+   * against an independently operated second RPC endpoint.
+   */
+  revalidation: ClaimsRevalidationGate;
 }
 
 /**
@@ -725,6 +751,8 @@ export interface ClaimsSequenceResult {
   artifactByteLength: number;
   /** P125-01: the validated trusted-producer evidence persisted in the manifest. */
   trustedProducer: ClaimsTrustedProducerEvidence;
+  /** D5: the durable independent-revalidation evidence persisted as a release asset. */
+  revalidation: ClaimsRevalidationEvidence;
 }
 
 /** `claims-artifact-prod-<stamp>-<commit12>` from the publication stamp + commit. */
@@ -984,10 +1012,41 @@ export async function runClaimsPublicationSequence(opts: {
   const verified = verifyClaimsArtifactBytes(artifactBytes);
   executed.push("validate-artifact");
 
-  // ── 2. compute-digest ───────────────────────────────────────────────────
+  // ── 2. revalidate-independent (D5, BEFORE any publication side effect) ─
+  // The gate verifies the OWNED byte snapshot — the exact bytes every later
+  // step digests and uploads. Any rejection (missing gate, inconsistent
+  // chain state, holder/supply/Merkle mismatch, …) aborts with ZERO side
+  // effects: the draft does not even exist yet.
+  const revalidationEvidence = await input.revalidation.verify(artifactBytes);
+  executed.push("revalidate-independent");
+
+  // ── 3. compute-digest ───────────────────────────────────────────────────
   const artifactSha256 = claimsSha256Hex(artifactBytes);
   const artifactByteLength = artifactBytes.byteLength;
   executed.push("compute-digest");
+
+  // D5: the evidence must be bound to EXACTLY these bytes — a gate that
+  // verified a different artifact (wrong digest, length, pool, slot, root,
+  // or leaf count) can never PASS this sequence.
+  try {
+    validateRevalidationEvidenceBinding(revalidationEvidence, {
+      artifactSha256,
+      artifactByteLength,
+      pool: verified.artifact.pool_address,
+      snapshotSlot: verified.snapshotSlot,
+      merkleRoot: verified.rootHex,
+      leafCount: verified.leafCount,
+    });
+  } catch (err) {
+    if (err instanceof ClaimsRevalidationError) {
+      throw new ClaimsPublicationError(err.message);
+    }
+    throw err;
+  }
+  const revalidationEvidenceBytes = Buffer.from(
+    JSON.stringify(revalidationEvidence, null, 2) + "\n",
+    "utf8",
+  );
 
   // P125-01 (R1): validate the VERIFIED trusted-producer evidence now that
   // the exact artifact digest is known — still BEFORE any publication side
@@ -1060,7 +1119,7 @@ export async function runClaimsPublicationSequence(opts: {
   });
 
   try {
-    // ── 3. create-draft-release (duplicate gate; never the stable ref) ──
+    // ── 4. create-draft-release (duplicate gate; never the stable ref) ──
     if (!(await store.listTags()).includes(tag)) {
       await store.createDraftRelease(tag);
       draftCreated = true;
@@ -1071,16 +1130,21 @@ export async function runClaimsPublicationSequence(opts: {
     }
     executed.push("create-draft-release");
 
-    // ── 4. upload-draft-assets ────────────────────────────────────────────
+    // ── 5. upload-draft-assets ────────────────────────────────────────────
     await store.uploadDraftAsset(tag, CLAIMS_ARTIFACT_ASSET_NAME, artifactBytes);
     await store.uploadDraftAsset(tag, CLAIMS_MANIFEST_ASSET_NAME, manifestBytes);
     await store.uploadDraftAsset(tag, CLAIMS_CHECKSUM_ASSET_NAME, checksumBytes);
+    await store.uploadDraftAsset(tag, CLAIMS_REVALIDATION_ASSET_NAME, revalidationEvidenceBytes);
     executed.push("upload-draft-assets");
 
-    // ── 5. verify-draft-readback (digest + length + checksum + full re-verification) ──
+    // ── 6. verify-draft-readback (digest + length + checksum + full re-verification + evidence bytes) ──
     const rtArtifact = await store.fetchDraftAsset(tag, CLAIMS_ARTIFACT_ASSET_NAME);
     const rtManifest = await store.fetchDraftAsset(tag, CLAIMS_MANIFEST_ASSET_NAME);
     const rtChecksum = await store.fetchDraftAsset(tag, CLAIMS_CHECKSUM_ASSET_NAME);
+    const rtRevalidation = await store.fetchDraftAsset(tag, CLAIMS_REVALIDATION_ASSET_NAME);
+    if (rtRevalidation.byteLength !== revalidationEvidenceBytes.byteLength || !Buffer.from(rtRevalidation).equals(revalidationEvidenceBytes)) {
+      throw new ClaimsPublicationError("draft readback revalidation-evidence mismatch — refusing to publish");
+    }
     if (rtArtifact.byteLength !== artifactByteLength || claimsSha256Hex(rtArtifact) !== artifactSha256) {
       throw new ClaimsPublicationError("draft readback digest/length mismatch — refusing to publish");
     }
@@ -1097,12 +1161,12 @@ export async function runClaimsPublicationSequence(opts: {
     });
     executed.push("verify-draft-readback");
 
-    // ── 6. publish-immutable-release (draft → published; --latest=false) ──
+    // ── 7. publish-immutable-release (draft → published; --latest=false) ──
     await store.publishDraftRelease(tag);
     draftCreated = false;
     executed.push("publish-immutable-release");
 
-    // ── 7. verify-versioned-release (I-05) — the FULL pointer-identity
+    // ── 8. verify-versioned-release (I-05) — the FULL pointer-identity
     // verification over the PUBLISHED versioned release, BEFORE any
     // stable-ref write. Every content failure is caught while the stable
     // pointer is still untouched, so destructive rollback is needed ONLY
@@ -1127,7 +1191,7 @@ export async function runClaimsPublicationSequence(opts: {
     throw err;
   }
 
-  // ── 8. activate-stable-reference (ONE ownership-checked pointer move; verify-then-write with POST-WRITE READ-BACK — the GitHub refs API has no conditional write) ───
+  // ── 9. activate-stable-reference (ONE ownership-checked pointer move; verify-then-write with POST-WRITE READ-BACK — the GitHub refs API has no conditional write) ───
   // I-05: ANY failure at or after activation automatically restores the
   // previous known-good reference — but ONLY if the stable ref still
   // belongs to THIS attempt (exact activated tag-object SHA). If another
@@ -1143,7 +1207,7 @@ export async function runClaimsPublicationSequence(opts: {
   activatedTagObjectSha = newSha;
   executed.push("activate-stable-reference");
 
-  // ── 9. verify-stable-reference (identity chain over the moved ref) ──────
+  // ── 10. verify-stable-reference (identity chain over the moved ref) ──────
   const refSha = await store.stableRefSha();
   if (refSha !== newSha) {
     throw new ClaimsPublicationError(
@@ -1198,7 +1262,15 @@ export async function runClaimsPublicationSequence(opts: {
     }
   }
 
-  return { executed, activatedTag: tag, previous, artifactSha256, artifactByteLength, trustedProducer: persistedEvidence };
+  return {
+    executed,
+    activatedTag: tag,
+    previous,
+    artifactSha256,
+    artifactByteLength,
+    trustedProducer: persistedEvidence,
+    revalidation: revalidationEvidence,
+  };
 }
 
 /**

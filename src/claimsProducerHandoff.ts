@@ -61,6 +61,21 @@ import { verifyClaimsArtifactBytes } from "./claimsArtifact.js";
 export const CLAIMS_PRODUCER_ARTIFACT_NAME = "claims-artifact.json";
 
 /**
+ * R4: the governed sink-ledger transport. When the claims artifact contains
+ * governed sink exclusions, the EXACT ledger bytes the producer ran with
+ * are retrieved from the SAME validated producer run under this artifact
+ * name (uploaded by claims-snapshot.yml alongside the claims artifact) and
+ * authenticated by a SHA-256 digest match against the artifact's provenance
+ * `sink_ledger.input_sha256`. The production publication gate receives
+ * exactly these bytes — there is no CLI flag or environment variable for
+ * the ledger and therefore no bypass.
+ */
+export const CLAIMS_PRODUCER_SINK_LEDGER_ARTIFACT_NAME = "sink-ledger.json";
+
+/** Governed sink-ledger bytes are bounded (a ledger is a small JSON doc). */
+export const MAX_SINK_LEDGER_BYTES = 1024 * 1024;
+
+/**
  * The TRUSTED PRODUCER REPOSITORY (P125-01). Enforced by the consumer:
  * a caller-supplied repo argument that disagrees is rejected before any
  * network call — the verifier never asks the caller which repo to trust.
@@ -259,6 +274,17 @@ export interface ClaimsProducerHandoffResult {
   artifactZipByteLength: number;
   /** sha256 of the verified bytes (hex). */
   artifactSha256Hex: string;
+  /**
+   * R4: the EXACT governed sink-ledger bytes retrieved from the SAME
+   * validated producer run — present IFF the artifact contains governed
+   * sink exclusions (provenance entry_count > 0), digest-bound to the
+   * artifact's provenance input_sha256, and supplied to the mandatory
+   * publication revalidation gate as-is. `null` for a no-sink artifact
+   * (the explicit valid no-sink path).
+   */
+  sinkLedgerBytes: Uint8Array | null;
+  /** sha256 of the ledger bytes (hex), when present; else null. */
+  sinkLedgerSha256Hex: string | null;
   /** The trusted-producer identity evidence (P125-01) — see above. */
   trustedProducer: TrustedProducerEvidence;
 }
@@ -556,6 +582,155 @@ export function assertVerifierIssuedClaimsHandoff(handoff: unknown): void {
       `the handoff's artifact bytes no longer match the digest recorded at verification time (sha256 ${hex} != verified ${h.artifactSha256Hex}) — post-verification byte mutation through a retained alias is refused (P125-01 R1-02)`,
     );
   }
+  // R4: the same mutation guard applies to the governed sink-ledger bytes —
+  // a ledger substituted or mutated after verification can never enter the
+  // publication path.
+  if (h.sinkLedgerBytes !== null) {
+    if (!(h.sinkLedgerBytes instanceof Uint8Array) || h.sinkLedgerSha256Hex === null) {
+      throw new ClaimsProducerHandoffError(
+        "the verifier-issued handoff's governed sink-ledger bytes are missing or unbound — refusing (R4)",
+      );
+    }
+    const ledgerHex = createHash("sha256").update(h.sinkLedgerBytes).digest("hex");
+    if (ledgerHex !== h.sinkLedgerSha256Hex) {
+      throw new ClaimsProducerHandoffError(
+        `the handoff's governed sink-ledger bytes no longer match the digest recorded at verification time (sha256 ${ledgerHex} != verified ${h.sinkLedgerSha256Hex}) — post-verification ledger substitution is refused (R4)`,
+      );
+    }
+  } else if (h.sinkLedgerSha256Hex !== null) {
+    throw new ClaimsProducerHandoffError(
+      "the verifier-issued handoff records a sink-ledger digest without ledger bytes — refusing (R4)",
+    );
+  }
+}
+
+// ── Run-artifact retrieval (shared by the claims artifact and the
+// governed sink-ledger transport — R4) ────────────────────────────────────────
+
+/**
+ * Retrieve ONE named artifact from the ALREADY-VALIDATED producer run with
+ * the full identity discipline: single name match, non-expired, size-capped
+ * BEFORE download, GitHub-authoritative `workflow_run` binding to the exact
+ * run (id + head commit; branch/workflow agreement where exposed), bounded
+ * zip download matching the API-recorded size, CRC-checked entry unpack.
+ * Used for the claims artifact AND (R4) for the governed sink-ledger bytes
+ * — the ledger is authenticated by the SAME run-binding machinery plus a
+ * digest match against the artifact's provenance (applied by the caller).
+ */
+async function retrieveRunArtifact(
+  opts: {
+    fetchImpl: typeof fetch;
+    base: string;
+    token: string;
+    runId: number;
+    runHeadSha: string;
+    runWorkflowId: number;
+    trustedBranch: string;
+    what: string;
+    artifactName: string;
+    entryCapBytes: number;
+  },
+): Promise<{ artifactId: number; zipByteLength: number; entryBytes: Uint8Array }> {
+  const { fetchImpl, base, token, what, artifactName, entryCapBytes } = opts;
+  const list = await fetchJson<{ total_count?: unknown; artifacts?: ActionsArtifact[] }>(
+    fetchImpl,
+    `${base}/actions/runs/${opts.runId}/artifacts?per_page=100`,
+    token,
+    `${what} run artifacts`,
+  );
+  const artifacts: ActionsArtifact[] = Array.isArray(list.artifacts) ? list.artifacts : [];
+  const matching = artifacts.filter((a) => a.name === artifactName);
+  if (matching.length === 0) {
+    throw new ClaimsProducerHandoffError(
+      `producer run ${opts.runId} has NO artifact named ${JSON.stringify(artifactName)} — the producer side must upload it (missing artifact; see docs/CLAIMS_PUBLICATION.md)`,
+    );
+  }
+  if (matching.length > 1) {
+    throw new ClaimsProducerHandoffError(
+      `producer run ${opts.runId} has ${matching.length} artifacts named ${JSON.stringify(artifactName)} — AMBIGUOUS, refusing`,
+    );
+  }
+  const artifact: ActionsArtifact = matching[0] ?? {};
+  const artifactId = typeof artifact.id === "number" && Number.isSafeInteger(artifact.id) && artifact.id > 0 ? artifact.id : null;
+  if (artifactId === null) {
+    throw new ClaimsProducerHandoffError(`${what} artifact record has no usable numeric id`);
+  }
+  if (artifact.expired === true) {
+    throw new ClaimsProducerHandoffError(
+      `producer artifact ${artifactId} (${JSON.stringify(artifactName)}) is EXPIRED — re-run the producer; expired artifacts are never used`,
+    );
+  }
+  const sizeInBytes = typeof artifact.size_in_bytes === "number" && Number.isSafeInteger(artifact.size_in_bytes) ? artifact.size_in_bytes : null;
+  if (sizeInBytes === null || sizeInBytes <= 0) {
+    throw new ClaimsProducerHandoffError(`producer artifact ${artifactId} has no usable size_in_bytes record`);
+  }
+  // Configured size limit: refuse BEFORE any download work (P125-01).
+  if (sizeInBytes > MAX_HANDOFF_ZIP_BYTES) {
+    throw new ClaimsProducerHandoffError(
+      `producer artifact ${artifactId} size ${sizeInBytes} exceeds the configured ${MAX_HANDOFF_ZIP_BYTES}-byte artifact size limit — refusing BEFORE download (P125-01)`,
+    );
+  }
+  // The artifact must BELONG to the exact validated producer run
+  // (GitHub-authoritative `workflow_run` binding; absence fails closed).
+  if (typeof artifact.workflow_run?.id !== "number" || !Number.isSafeInteger(artifact.workflow_run.id)) {
+    throw new ClaimsProducerHandoffError(
+      `producer artifact ${artifactId} record is missing its workflow_run run binding — missing artifact-to-run identity metadata, refusing (fail closed) (P125-01)`,
+    );
+  }
+  if (artifact.workflow_run.id !== opts.runId) {
+    throw new ClaimsProducerHandoffError(
+      `producer artifact ${artifactId} belongs to run ${artifact.workflow_run.id}, not the validated producer run ${opts.runId} — ARTIFACT/FROM-ANOTHER-RUN (P125-01)`,
+    );
+  }
+  if (typeof artifact.workflow_run.head_sha !== "string" || artifact.workflow_run.head_sha.length === 0) {
+    throw new ClaimsProducerHandoffError(
+      `producer artifact ${artifactId} record is missing its workflow_run head commit — missing artifact-to-run identity metadata, refusing (fail closed) (P125-01)`,
+    );
+  }
+  if (artifact.workflow_run.head_sha !== opts.runHeadSha) {
+    throw new ClaimsProducerHandoffError(
+      `producer artifact ${artifactId} run binding head commit ${JSON.stringify(artifact.workflow_run.head_sha)} differs from the validated producer run head commit ${JSON.stringify(opts.runHeadSha)} — ARTIFACT/FROM-ANOTHER-RUN (P125-01)`,
+    );
+  }
+  if (typeof artifact.workflow_run.head_branch === "string" && artifact.workflow_run.head_branch !== opts.trustedBranch) {
+    throw new ClaimsProducerHandoffError(
+      `producer artifact ${artifactId} run binding branch ${JSON.stringify(artifact.workflow_run.head_branch)} is not the trusted branch ${JSON.stringify(opts.trustedBranch)} — ARTIFACT/FROM-ANOTHER-RUN (P125-01)`,
+    );
+  }
+  if (typeof artifact.workflow_run.workflow_id === "number" && artifact.workflow_run.workflow_id !== opts.runWorkflowId) {
+    throw new ClaimsProducerHandoffError(
+      `producer artifact ${artifactId} run binding workflow id ${artifact.workflow_run.workflow_id} differs from the validated producer workflow id ${opts.runWorkflowId} — ARTIFACT/FROM-ANOTHER-RUN (P125-01)`,
+    );
+  }
+
+  // Bounded download (follows at most one redirect; the streamed read is
+  // capped INDEPENDENTLY of the API-recorded size).
+  const zipUrl = `${base}/actions/runs/${opts.runId}/artifacts/${artifactId}/zip`;
+  const zipRes = await fetchImpl(zipUrl, {
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" },
+    redirect: "manual",
+  });
+  let zipBytes: Uint8Array;
+  if (zipRes.status >= 300 && zipRes.status < 400) {
+    const loc = zipRes.headers.get("location");
+    if (!loc) throw new ClaimsProducerHandoffError("artifact download redirect has no Location header");
+    const dl = await fetchImpl(loc, { redirect: "follow" });
+    if (!dl.ok) throw new ClaimsProducerHandoffError(`artifact download failed (HTTP ${dl.status})`);
+    zipBytes = await readCapped(dl, Math.min(MAX_HANDOFF_ZIP_BYTES, sizeInBytes), `${what} zip`);
+  } else if (zipRes.ok) {
+    zipBytes = await readCapped(zipRes, Math.min(MAX_HANDOFF_ZIP_BYTES, sizeInBytes), `${what} zip`);
+  } else {
+    throw new ClaimsProducerHandoffError(`artifact download failed (HTTP ${zipRes.status}) — artifact may be unavailable`);
+  }
+  // Digest/byte-length check: the downloaded zip must match the API record.
+  if (zipBytes.byteLength !== sizeInBytes) {
+    throw new ClaimsProducerHandoffError(
+      `artifact zip byte length ${zipBytes.byteLength} != producer-run record ${sizeInBytes} — DIGEST/BYTE-LENGTH MISMATCH, refusing`,
+    );
+  }
+  // CRC-checked unpack of the exact expected entry.
+  const entry = readZipEntry(zipBytes, artifactName, entryCapBytes);
+  return { artifactId, zipByteLength: zipBytes.byteLength, entryBytes: entry.bytes };
 }
 
 /**
@@ -750,117 +925,65 @@ async function verifyClaimsArtifactWith(
   }
 
   // ── 2. retrieve the NAMED artifact from THAT EXACT run ──
-  const list = await fetchJson<{ total_count?: unknown; artifacts?: ActionsArtifact[] }>(
+  const retrieved = await retrieveRunArtifact({
     fetchImpl,
-    `${base}/actions/runs/${e.producerRunId}/artifacts?per_page=100`,
+    base,
     token,
-    "producer run artifacts",
-  );
-  const artifacts: ActionsArtifact[] = Array.isArray(list.artifacts) ? list.artifacts : [];
-  const matching = artifacts.filter((a) => a.name === e.artifactName);
-  if (matching.length === 0) {
-    throw new ClaimsProducerHandoffError(
-      `producer run ${e.producerRunId} has NO artifact named ${JSON.stringify(e.artifactName)} — the producer side must upload it (missing artifact; see docs/CLAIMS_PUBLICATION.md)`,
-    );
-  }
-  if (matching.length > 1) {
-    throw new ClaimsProducerHandoffError(`producer run ${e.producerRunId} has ${matching.length} artifacts named ${JSON.stringify(e.artifactName)} — AMBIGUOUS, refusing`);
-  }
-  const artifact: ActionsArtifact = matching[0] ?? {};
-  const artifactId = typeof artifact.id === "number" && Number.isSafeInteger(artifact.id) && artifact.id > 0 ? artifact.id : null;
-  if (artifactId === null) {
-    throw new ClaimsProducerHandoffError("producer artifact record has no usable numeric id");
-  }
-  if (artifact.expired === true) {
-    throw new ClaimsProducerHandoffError(
-      `producer artifact ${artifactId} (${JSON.stringify(e.artifactName)}) is EXPIRED — re-run the producer; expired artifacts are never published`,
-    );
-  }
-  const sizeInBytes = typeof artifact.size_in_bytes === "number" && Number.isSafeInteger(artifact.size_in_bytes) ? artifact.size_in_bytes : null;
-  if (sizeInBytes === null || sizeInBytes <= 0) {
-    throw new ClaimsProducerHandoffError(`producer artifact ${artifactId} has no usable size_in_bytes record`);
-  }
-  // Configured size limit: refuse BEFORE any download work (P125-01).
-  if (sizeInBytes > MAX_HANDOFF_ZIP_BYTES) {
-    throw new ClaimsProducerHandoffError(
-      `producer artifact ${artifactId} size ${sizeInBytes} exceeds the configured ${MAX_HANDOFF_ZIP_BYTES}-byte artifact size limit — refusing BEFORE download (P125-01)`,
-    );
-  }
-  // P125-01: the artifact must BELONG to the exact validated producer
-  // run. GitHub's artifact record carries the run binding (`workflow_run`)
-  // authoritatively; its absence is insufficient identity evidence and
-  // fails closed. The binding's head commit must equal the validated run
-  // head commit (= the requested source commit); its branch and workflow
-  // id must agree where the API exposes them.
-  if (typeof artifact.workflow_run?.id !== "number" || !Number.isSafeInteger(artifact.workflow_run.id)) {
-    throw new ClaimsProducerHandoffError(
-      `producer artifact ${artifactId} record is missing its workflow_run run binding — missing artifact-to-run identity metadata, refusing (fail closed) (P125-01)`,
-    );
-  }
-  if (artifact.workflow_run.id !== e.producerRunId) {
-    throw new ClaimsProducerHandoffError(
-      `producer artifact ${artifactId} belongs to run ${artifact.workflow_run.id}, not the validated producer run ${e.producerRunId} — ARTIFACT/FROM-ANOTHER-RUN (P125-01)`,
-    );
-  }
-  if (typeof artifact.workflow_run.head_sha !== "string" || artifact.workflow_run.head_sha.length === 0) {
-    throw new ClaimsProducerHandoffError(
-      `producer artifact ${artifactId} record is missing its workflow_run head commit — missing artifact-to-run identity metadata, refusing (fail closed) (P125-01)`,
-    );
-  }
-  if (artifact.workflow_run.head_sha !== run.head_sha) {
-    throw new ClaimsProducerHandoffError(
-      `producer artifact ${artifactId} run binding head commit ${JSON.stringify(artifact.workflow_run.head_sha)} differs from the validated producer run head commit ${JSON.stringify(run.head_sha)} — ARTIFACT/FROM-ANOTHER-RUN (P125-01)`,
-    );
-  }
-  if (typeof artifact.workflow_run.head_branch === "string" && artifact.workflow_run.head_branch !== TRUSTED_CLAIMS_PRODUCER_BRANCH) {
-    throw new ClaimsProducerHandoffError(
-      `producer artifact ${artifactId} run binding branch ${JSON.stringify(artifact.workflow_run.head_branch)} is not the trusted branch ${JSON.stringify(TRUSTED_CLAIMS_PRODUCER_BRANCH)} — ARTIFACT/FROM-ANOTHER-RUN (P125-01)`,
-    );
-  }
-  if (typeof artifact.workflow_run.workflow_id === "number" && artifact.workflow_run.workflow_id !== run.workflow_id) {
-    throw new ClaimsProducerHandoffError(
-      `producer artifact ${artifactId} run binding workflow id ${artifact.workflow_run.workflow_id} differs from the validated producer workflow id ${run.workflow_id} — ARTIFACT/FROM-ANOTHER-RUN (P125-01)`,
-    );
-  }
-
-  // ── 3. download the artifact zip (bounded; follows at most one redirect;
-  // the streamed read is capped INDEPENDENTLY of the API-recorded size) ──
-  const zipUrl = `${base}/actions/runs/${e.producerRunId}/artifacts/${artifactId}/zip`;
-  const zipRes = await fetchImpl(zipUrl, {
-    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" },
-    redirect: "manual",
+    runId: e.producerRunId,
+    runHeadSha: run.head_sha,
+    runWorkflowId: run.workflow_id,
+    trustedBranch: TRUSTED_CLAIMS_PRODUCER_BRANCH,
+    what: "claims artifact",
+    artifactName: e.artifactName,
+    entryCapBytes: MAX_HANDOFF_ZIP_BYTES,
   });
-  let zipBytes: Uint8Array;
-  if (zipRes.status >= 300 && zipRes.status < 400) {
-    const loc = zipRes.headers.get("location");
-    if (!loc) throw new ClaimsProducerHandoffError("artifact download redirect has no Location header");
-    const dl = await fetchImpl(loc, { redirect: "follow" });
-    if (!dl.ok) throw new ClaimsProducerHandoffError(`artifact download failed (HTTP ${dl.status})`);
-    zipBytes = await readCapped(dl, Math.min(MAX_HANDOFF_ZIP_BYTES, sizeInBytes), "artifact zip");
-  } else if (zipRes.ok) {
-    zipBytes = await readCapped(zipRes, Math.min(MAX_HANDOFF_ZIP_BYTES, sizeInBytes), "artifact zip");
-  } else {
-    throw new ClaimsProducerHandoffError(`artifact download failed (HTTP ${zipRes.status}) — artifact may be unavailable`);
-  }
-  // Digest/byte-length check: the downloaded zip must match the API record.
-  if (zipBytes.byteLength !== sizeInBytes) {
-    throw new ClaimsProducerHandoffError(
-      `artifact zip byte length ${zipBytes.byteLength} != producer-run record ${sizeInBytes} — DIGEST/BYTE-LENGTH MISMATCH, refusing`,
-    );
-  }
-
-  // ── 4. unpack the exact artifact entry (CRC-checked) ──
-  const entry = readZipEntry(zipBytes, e.artifactName, MAX_HANDOFF_ZIP_BYTES);
-  void entry.name;
+  const artifactId = retrieved.artifactId;
+  const zipBytesByteLength = retrieved.zipByteLength;
 
   // ── 5. claims-grade byte verification + identity expectations ──
-  const verified = verifyClaimsArtifactBytes(entry.bytes, {
+  const verified = verifyClaimsArtifactBytes(retrieved.entryBytes, {
     ...(e.expectedPool !== undefined ? { pool: e.expectedPool } : {}),
     ...(e.expectedLpMint !== undefined ? { lpMint: e.expectedLpMint } : {}),
     ...(e.expectedAmmProgramId !== undefined ? { ammProgramId: e.expectedAmmProgramId } : {}),
   });
   void verified;
   // (verifyClaimsArtifactBytes throws on schema/provenance/pool mismatch.)
+
+  // ── 5b. R4: governed sink-ledger transport from the SAME run ──────────
+  // When the artifact contains governed sink exclusions (provenance
+  // entry_count > 0), the EXACT ledger bytes the producer ran with MUST be
+  // transported across the handoff: they are retrieved from the same
+  // validated run as a `sink-ledger.json` run artifact and authenticated by
+  // a SHA-256 digest match against the artifact's provenance
+  // input_sha256. Missing/mismatched ledger bytes fail closed HERE — the
+  // publication gate can never be asked to validate a sink-bearing
+  // artifact without them.
+  const sinkProvenance = verified.artifact.provenance.sink_ledger;
+  const needsSinkLedger = sinkProvenance !== null && sinkProvenance !== undefined && sinkProvenance.entry_count > 0n;
+  let sinkLedgerBytes: Uint8Array | null = null;
+  let sinkLedgerSha256Hex: string | null = null;
+  if (needsSinkLedger) {
+    const ledgerRetrieved = await retrieveRunArtifact({
+      fetchImpl,
+      base,
+      token,
+      runId: e.producerRunId,
+      runHeadSha: run.head_sha,
+      runWorkflowId: run.workflow_id,
+      trustedBranch: TRUSTED_CLAIMS_PRODUCER_BRANCH,
+      what: "governed sink ledger",
+      artifactName: CLAIMS_PRODUCER_SINK_LEDGER_ARTIFACT_NAME,
+      entryCapBytes: MAX_SINK_LEDGER_BYTES,
+    });
+    const ledgerDigest = createHash("sha256").update(ledgerRetrieved.entryBytes).digest("hex");
+    if (ledgerDigest !== sinkProvenance.input_sha256) {
+      throw new ClaimsProducerHandoffError(
+        `the producer run's ${JSON.stringify(CLAIMS_PRODUCER_SINK_LEDGER_ARTIFACT_NAME)} artifact digest ${ledgerDigest} does not match the artifact's provenance sink_ledger.input_sha256 ${sinkProvenance.input_sha256} — GOVERNED LEDGER MISMATCH, refusing (R4)`,
+      );
+    }
+    sinkLedgerBytes = ledgerRetrieved.entryBytes;
+    sinkLedgerSha256Hex = ledgerDigest;
+  }
 
   // P125-01 (R1-02): the result metadata is SEALED (deep-frozen) before it
   // is ever exposed to a caller — runtime immutability for EVERY result the
@@ -871,12 +994,14 @@ async function verifyClaimsArtifactWith(
   // result minted against any caller-controlled transport stays permanently
   // non-authenticating no matter how internally consistent it is.
   const result: ClaimsProducerHandoffResult = {
-    bytes: entry.bytes,
+    bytes: retrieved.entryBytes,
     runHeadSha: run.head_sha,
     artifactId,
     artifactName: e.artifactName,
-    artifactZipByteLength: zipBytes.byteLength,
-    artifactSha256Hex: createHash("sha256").update(entry.bytes).digest("hex"),
+    artifactZipByteLength: zipBytesByteLength,
+    artifactSha256Hex: createHash("sha256").update(retrieved.entryBytes).digest("hex"),
+    sinkLedgerBytes,
+    sinkLedgerSha256Hex,
     trustedProducer: {
       repo: TRUSTED_CLAIMS_PRODUCER_REPO,
       headRepo: run.head_repository.full_name,

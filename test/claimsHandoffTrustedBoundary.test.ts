@@ -61,6 +61,7 @@ import {
   fetchVerifiedClaimsArtifactViaTestHarness,
 } from "./claimsHandoffTestHarness.js";
 import { verifierFixtureMock, validFixtureArtifactBytes } from "./verifiedHandoffFixture.js";
+import { passingRevalidationGate } from "./revalidationTestGate.js";
 
 const COMMIT = "d".repeat(40);
 
@@ -332,6 +333,7 @@ describe("R1-03: a harness-minted handoff can never enter the production publica
           publishedAtUnixMs: 1_800_000_000_000,
           trustedProducer: claimsTrustedProducerEvidenceFromHandoff(handoff),
           verifiedHandoff: handoff,
+          revalidation: passingRevalidationGate(),
         },
       }),
       (e: unknown) =>

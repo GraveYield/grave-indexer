@@ -75,6 +75,7 @@ import {
   type ClaimsProducerHandoffResult,
 } from "../src/claimsProducerHandoff.js";
 import { verifiedHandoffForPublicationInput } from "./verifiedHandoffFixture.js";
+import { passingRevalidationGate } from "./revalidationTestGate.js";
 
 // ── Fixture factory (independent of the fleet-core one; same semantics) ──
 
@@ -112,6 +113,9 @@ interface Fixture {
   snapshotSlot: number;
   pool: string;
   mint: string;
+  /** The governed ledger bytes matching the fixture's provenance digest
+   * (R4: transported across the handoff for a sink-bearing artifact). */
+  ledgerBytes: Buffer;
 }
 
 function buildFixture(opts: FixtureOptions = {}): Fixture {
@@ -239,6 +243,7 @@ function buildFixture(opts: FixtureOptions = {}): Fixture {
     snapshotSlot: 123,
     pool: pool.toBase58(),
     mint: mint.toBase58(),
+    ledgerBytes,
   };
 }
 
@@ -351,7 +356,7 @@ const DEFAULT_PUBLICATION_COMMIT = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
  * now be refused by the publication boundary.
  */
 async function handoffFor(f: Fixture, sourceCommit: string = DEFAULT_PUBLICATION_COMMIT): Promise<ClaimsProducerHandoffResult> {
-  return verifiedHandoffForPublicationInput(f.bytes, sourceCommit);
+  return verifiedHandoffForPublicationInput(f.bytes, sourceCommit, { sinkLedgerBytes: f.ledgerBytes });
 }
 
 /**
@@ -382,6 +387,7 @@ async function publicationInput(f: Fixture, overrides?: Partial<ClaimsPublicatio
     // the publication binds every persisted provenance field to
     // (unpatched — a tampered evidence object must be rejected against it).
     verifiedHandoff: await handoffFor(f, sourceCommit),
+    revalidation: passingRevalidationGate(),
     ...overrides,
   };
 }
@@ -393,6 +399,7 @@ describe("claims publication sequence (draft-first, fixture store)", () => {
     const result = await runClaimsPublicationSequence({ store, input: await publicationInput(f) });
     assert.deepEqual(result.executed, [
       "validate-artifact",
+      "revalidate-independent",
       "compute-digest",
       "create-draft-release",
       "upload-draft-assets",
@@ -939,6 +946,7 @@ describe("P125-01 (R1-04): pinned producer identity at the publication boundary"
     });
     assert.deepEqual(result.executed, [
       "validate-artifact",
+      "revalidate-independent",
       "compute-digest",
       "create-draft-release",
       "upload-draft-assets",
@@ -1104,7 +1112,7 @@ describe("P125-01 (R1-05): owned immutable producer metadata at the publication 
     ) as unknown as ClaimsPublicationInput["producer"];
     const store = new InMemoryClaimsReleaseStore();
     const result = await runClaimsPublicationSequence({ store, input: { ...(await publicationInput(f)), producer } });
-    assert.equal(result.executed.length, 9, "the full sequence still ran");
+    assert.equal(result.executed.length, 10, "the full sequence still ran");
     const refSha = (await store.stableRefSha())!;
     const pointer = parseClaimsPointer((await store.fetchTagObject(refSha)).message);
     assert.equal(pointer.producer.identity, PINNED_CLAIMS_PRODUCER_IDENTITY, "the persisted identity is the validated one, never the lying get's");
@@ -1222,7 +1230,7 @@ describe("P125-01 (R1-05): owned immutable producer metadata at the publication 
     };
     const store = new InMemoryClaimsReleaseStore();
     const result = await runClaimsPublicationSequence({ store, input: { ...(await publicationInput(f)), producer } });
-    assert.equal(result.executed.length, 9);
+    assert.equal(result.executed.length, 10);
     // Mutate the ORIGINAL caller object through the retained alias AFTER
     // the owned record was created and the publication completed.
     producer.identity = "attacker-cli";
@@ -1255,6 +1263,7 @@ describe("P125-01 (R1-05): owned immutable producer metadata at the publication 
     });
     assert.deepEqual(result.executed, [
       "validate-artifact",
+      "revalidate-independent",
       "compute-digest",
       "create-draft-release",
       "upload-draft-assets",

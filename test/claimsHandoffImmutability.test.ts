@@ -60,6 +60,7 @@ import {
   type ClaimsPublicationInput,
 } from "../src/claimsPublication.js";
 import { validFixtureArtifactBytes, verifierFixtureEnv } from "./verifiedHandoffFixture.js";
+import { passingRevalidationGate } from "./revalidationTestGate.js";
 
 // ── shared helpers ──────────────────────────────────────────────────────────
 
@@ -114,6 +115,7 @@ function cliCompositionInput(handoff: ClaimsProducerHandoffResult, artifactBytes
     publishedAtUnixMs: 1_800_000_000_000,
     trustedProducer: claimsTrustedProducerEvidenceFromHandoff(handoff),
     verifiedHandoff: handoff,
+    revalidation: passingRevalidationGate(),
   };
 }
 
@@ -254,6 +256,8 @@ describe("R1-02 B: forged, cloned, and deserialized handoffs are refused with ZE
       artifactName: authentic.artifactName,
       artifactZipByteLength: authentic.artifactZipByteLength,
       artifactSha256Hex: authentic.artifactSha256Hex,
+      sinkLedgerBytes: authentic.sinkLedgerBytes === null ? null : Uint8Array.from(authentic.sinkLedgerBytes),
+      sinkLedgerSha256Hex: authentic.sinkLedgerSha256Hex,
       trustedProducer: { ...authentic.trustedProducer },
     };
 

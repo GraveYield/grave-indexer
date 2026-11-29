@@ -84,6 +84,7 @@ import {
 } from "../src/claimsProducerHandoff.js";
 import { claimsTrustedProducerEvidenceFromHandoff } from "../src/claimsPublication.js";
 import { verifiedHandoffForPublicationInput } from "./verifiedHandoffFixture.js";
+import { passingRevalidationGate } from "./revalidationTestGate.js";
 
 // ── fixture factory (independent; same semantics as claimsPublication.test) ──
 
@@ -106,6 +107,9 @@ interface Fixture {
   rootHex: string;
   pool: string;
   mint: string;
+  /** The governed ledger bytes matching the fixture's provenance digest
+   * (R4: transported across the handoff for a sink-bearing artifact). */
+  ledgerBytes: Buffer;
 }
 
 function buildFixture(): Fixture {
@@ -203,6 +207,7 @@ function buildFixture(): Fixture {
     rootHex: Buffer.from(tree.root()).toString("hex"),
     pool: POOL.toBase58(),
     mint: MINT.toBase58(),
+    ledgerBytes,
   };
 }
 
@@ -217,7 +222,7 @@ const COMMIT_2 = "c".repeat(40);
  * exactly as production enforces it.
  */
 async function handoffFor(f: Fixture, sourceCommit: string): Promise<ClaimsProducerHandoffResult> {
-  return verifiedHandoffForPublicationInput(f.bytes, sourceCommit);
+  return verifiedHandoffForPublicationInput(f.bytes, sourceCommit, { sinkLedgerBytes: f.ledgerBytes });
 }
 
 /** Canonical VALID evidence derived EXCLUSIVELY from the authentic handoff. */
@@ -235,6 +240,7 @@ async function publicationInput(f: Fixture, publishedAtUnixMs: number, sourceCom
     // P125-01 (R1/R1-02): the sealed verifier-issued handoff the
     // publication binds every persisted provenance field to.
     verifiedHandoff: await handoffFor(f, sourceCommit),
+    revalidation: passingRevalidationGate(),
   };
 }
 
