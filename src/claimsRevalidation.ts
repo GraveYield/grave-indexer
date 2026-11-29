@@ -101,6 +101,18 @@ const UNCX_OFFSET_LOCK_OWNER = 114;
 const CUSTODY_METHOD_EXACT = "exact_balance_match";
 const CUSTODY_METHOD_OVERRIDE = "explicit_override";
 
+/**
+ * The Solana JSON-RPC commitment values this verifier supports (R1): sent
+ * as the STRING value of the config object (`commitment: this.commitment`),
+ * never as a nested `{ commitment: … }` object and never defaulted.
+ */
+const SUPPORTED_COMMITMENTS = ["confirmed", "finalized"] as const;
+type SupportedCommitment = (typeof SUPPORTED_COMMITMENTS)[number];
+
+function isSupportedCommitment(v: unknown): v is SupportedCommitment {
+  return typeof v === "string" && (SUPPORTED_COMMITMENTS as readonly string[]).includes(v);
+}
+
 export class ClaimsRevalidationError extends Error {
   /** Stable failure code (see the module docs for the taxonomy). */
   readonly code: string;
@@ -399,6 +411,15 @@ export class ClaimsRevalidationRpcSource {
     if (!/^https?:\/\//i.test(url)) {
       throw new ClaimsRevalidationError("rpc-error", "revalidation RPC URL must be an http(s) endpoint");
     }
+    // R1: the commitment is EXPLICITLY validated against the supported
+    // values before any request is constructed — it is sent as the string
+    // value of the RPC config object, never as a nested object.
+    if (!isSupportedCommitment(opts.commitment)) {
+      throw new ClaimsRevalidationError(
+        "rpc-error",
+        `unsupported revalidation commitment ${JSON.stringify(String(opts.commitment))} (supported: ${SUPPORTED_COMMITMENTS.join(", ")})`,
+      );
+    }
     this.rpcUrl = url;
     this.commitment = opts.commitment;
     this.transport = opts.transport;
@@ -427,11 +448,16 @@ export class ClaimsRevalidationRpcSource {
 
   /** Initial supply read = the state anchor (mirror of builder.rs step 1). */
   async initialSupply(lpMint: string): Promise<InitialSupplyRead> {
+    // R1: commitment is the STRING config value (standard Solana JSON-RPC
+    // shape) — never a nested `{ commitment: … }` object.
     const res = await this.call("getAccountInfo", [
       lpMint,
-      { encoding: "base64", commitment: { commitment: this.commitment } },
+      { encoding: "base64", commitment: this.commitment },
     ]);
     const r = res.result as { context?: { slot?: number }; value: { data: [string, string]; owner: string } | null };
+    if (typeof r !== "object" || r === null || Array.isArray(r)) {
+      throw new ClaimsRevalidationError("rpc-error", "initial supply read: RPC response is not a context object");
+    }
     const slot = servedSlot(r, "initial supply read");
     if (!r.value) throw new ClaimsRevalidationError("rpc-error", `LP mint ${lpMint} not found at the revalidation endpoint`);
     if (r.value.owner !== SPL_TOKEN_PROGRAM_ID.toBase58()) {
@@ -444,28 +470,45 @@ export class ClaimsRevalidationRpcSource {
   /** Full enumeration pinned to the anchor (mirror of builder.rs step 2). */
   async tokenAccounts(lpMint: string, minContextSlot: number): Promise<EnumerationRead> {
     const mintBytes = decodeBase58(lpMint, "lp_mint");
+    // R1 + R2: STRING commitment and explicit `withContext: true` — without
+    // it a standard Solana RPC returns a PLAIN array, not the context-wrapped
+    // shape the verifier requires (a plain array is rejected fail-closed).
     const res = await this.call("getProgramAccounts", [
       SPL_TOKEN_PROGRAM_ID.toBase58(),
       {
-        commitment: { commitment: this.commitment },
+        commitment: this.commitment,
         minContextSlot,
         encoding: "base64",
+        withContext: true,
         filters: [
           { dataSize: SPL_ACCOUNT_SIZE },
           { memcmp: { offset: SPL_MINT_OFFSET, bytes: lpMint } },
         ],
       },
     ]);
-    const r = res.result as {
-      context?: { slot?: number };
-      value: Array<{ pubkey: string; account: { data: [string, string] } }>;
-    };
-    const served = servedSlot(r, "holder enumeration");
+    const r = res.result as unknown;
+    if (Array.isArray(r)) {
+      // The standard RPC behavior when `withContext` is absent/false — the
+      // verifier NEVER accepts this shape (no context slot exists).
+      throw new ClaimsRevalidationError(
+        "state-anchor-missing",
+        "holder enumeration: RPC returned a plain array (withContext not honored) — no context slot, refusing",
+      );
+    }
+    if (typeof r !== "object" || r === null) {
+      throw new ClaimsRevalidationError("rpc-error", "holder enumeration: RPC response is not an object");
+    }
+    const ro = r as { context?: { slot?: number }; value?: unknown };
+    const served = servedSlot(ro, "holder enumeration");
+    if (!Array.isArray(ro.value)) {
+      throw new ClaimsRevalidationError("rpc-error", "holder enumeration: RPC response carries no account value array");
+    }
     const accounts: EnumeratedTokenAccount[] = [];
-    for (const item of r.value) {
-      const data = new Uint8Array(Buffer.from(item.account.data[0] as string, "base64"));
+    for (const item of ro.value) {
+      const it = item as { pubkey: string; account: { data: [string, string] } };
+      const data = new Uint8Array(Buffer.from(it.account.data[0] as string, "base64"));
       const { owner, amount } = parseSplTokenAccountData(data, mintBytes);
-      accounts.push({ address: item.pubkey, owner, amount });
+      accounts.push({ address: it.pubkey, owner, amount });
     }
     return { accounts, servedSlot: served };
   }
@@ -474,9 +517,12 @@ export class ClaimsRevalidationRpcSource {
   async finalSupply(lpMint: string, minContextSlot: number): Promise<InitialSupplyRead> {
     const res = await this.call("getAccountInfo", [
       lpMint,
-      { encoding: "base64", commitment: { commitment: this.commitment }, minContextSlot },
+      { encoding: "base64", commitment: this.commitment, minContextSlot },
     ]);
     const r = res.result as { context?: { slot?: number }; value: { data: [string, string]; owner: string } | null };
+    if (typeof r !== "object" || r === null || Array.isArray(r)) {
+      throw new ClaimsRevalidationError("rpc-error", "final supply read: RPC response is not a context object");
+    }
     const slot = servedSlot(r, "final supply read");
     if (!r.value) throw new ClaimsRevalidationError("rpc-error", `LP mint ${lpMint} not found on the final supply read`);
     if (r.value.owner !== SPL_TOKEN_PROGRAM_ID.toBase58()) {
@@ -490,12 +536,15 @@ export class ClaimsRevalidationRpcSource {
   async tokenLocks(ammId: string, lpMint: string, minContextSlot: number): Promise<TokenLockRead> {
     const ammBytes = decodeBase58(ammId, "pool/amm id");
     const mintBytes = decodeBase58(lpMint, "lp_mint");
+    // R1 + R2: STRING commitment + explicit `withContext: true` (same
+    // contract as the SPL token-account enumeration).
     const res = await this.call("getProgramAccounts", [
       UNCX_RAYDIUM_AMM_V4_LOCKER_PROGRAM_ID,
       {
-        commitment: { commitment: this.commitment },
+        commitment: this.commitment,
         minContextSlot,
         encoding: "base64",
+        withContext: true,
         filters: [
           { dataSize: UNCX_TOKEN_LOCK_SIZE },
           { memcmp: { offset: 0, bytes: bs58.encode(UNCX_TOKEN_LOCK_DISC) } },
@@ -504,15 +553,26 @@ export class ClaimsRevalidationRpcSource {
         ],
       },
     ]);
-    const r = res.result as {
-      context?: { slot?: number };
-      value: Array<{ pubkey: string; account: { data: [string, string] } }>;
-    };
-    const served = servedSlot(r, "UNCX lock enumeration");
+    const r = res.result as unknown;
+    if (Array.isArray(r)) {
+      throw new ClaimsRevalidationError(
+        "state-anchor-missing",
+        "UNCX lock enumeration: RPC returned a plain array (withContext not honored) — no context slot, refusing",
+      );
+    }
+    if (typeof r !== "object" || r === null) {
+      throw new ClaimsRevalidationError("rpc-error", "UNCX lock enumeration: RPC response is not an object");
+    }
+    const ro = r as { context?: { slot?: number }; value?: unknown };
+    const served = servedSlot(ro, "UNCX lock enumeration");
+    if (!Array.isArray(ro.value)) {
+      throw new ClaimsRevalidationError("rpc-error", "UNCX lock enumeration: RPC response carries no account value array");
+    }
     const records: UncxTokenLockRecord[] = [];
-    for (const item of r.value) {
-      const data = new Uint8Array(Buffer.from(item.account.data[0] as string, "base64"));
-      records.push(await parseUncxTokenLock(item.pubkey, data, ammBytes, mintBytes));
+    for (const item of ro.value) {
+      const it = item as { pubkey: string; account: { data: [string, string] } };
+      const data = new Uint8Array(Buffer.from(it.account.data[0] as string, "base64"));
+      records.push(await parseUncxTokenLock(it.pubkey, data, ammBytes, mintBytes));
     }
     records.sort((a, b) => compareBytes(decodeBase58(a.address, "lock address"), decodeBase58(b.address, "lock address")));
     return { records, servedSlot: served };
@@ -823,9 +883,19 @@ export async function revalidateClaimsArtifact(opts: RevalidateOptions): Promise
     ev.artifact_snapshot_slot = artifact.snapshot_slot.toString();
     ev.commitment = artifact.provenance.lock_evidence.commitment;
 
+    // R1: the artifact's commitment is EXPLICITLY validated against the
+    // supported values (never cast blindly) — the structural gate already
+    // enforces this; the re-check is defense in depth before any RPC call.
+    const artifactCommitment = artifact.provenance.lock_evidence.commitment;
+    if (!isSupportedCommitment(artifactCommitment)) {
+      b.fail(
+        "artifact-structure",
+        `unsupported lock_evidence.commitment ${JSON.stringify(String(artifactCommitment))} (supported: ${SUPPORTED_COMMITMENTS.join(", ")})`,
+      );
+    }
     const sourceOpts: { rpcUrl: string; commitment: "confirmed" | "finalized"; transport?: RpcTransportOptions } = {
       rpcUrl: opts.rpcUrl,
-      commitment: artifact.provenance.lock_evidence.commitment as "confirmed" | "finalized",
+      commitment: artifactCommitment as "confirmed" | "finalized",
     };
     if (opts.transport !== undefined) sourceOpts.transport = opts.transport;
     const source = new ClaimsRevalidationRpcSource(sourceOpts);
@@ -837,6 +907,19 @@ export async function revalidateClaimsArtifact(opts: RevalidateOptions): Promise
     const anchorSlot = initial.slot;
     ev.anchor_slot = String(anchorSlot);
     ev.initial_supply = { slot: String(initial.slot), amount: initial.amount.toString() };
+
+    // ── R3: INDEPENDENT ANCHOR FRESHNESS vs the artifact snapshot ─────────
+    // A second RPC that is BEHIND the artifact's snapshot state must never
+    // produce a PASS merely because balances and supply happen to match.
+    // Both values are recorded in the evidence (artifact_snapshot_slot,
+    // anchor_slot); failure is explicit and machine-readable.
+    if (anchorSlot < snapshotSlot) {
+      b.fail(
+        "anchor-behind-snapshot",
+        `independent anchor slot ${anchorSlot} is OLDER than the artifact snapshot slot ${snapshotSlot} — a second RPC behind the snapshot state cannot validate it, no matter how the balances compare`,
+      );
+    }
+    b.ok("anchor-freshness", `independent anchor ${anchorSlot} >= artifact snapshot slot ${snapshotSlot}`);
     b.ok("state-anchor");
 
     const enumeration = await source.tokenAccounts(artifact.lp_mint, anchorSlot);
@@ -993,6 +1076,17 @@ export async function revalidateClaimsArtifact(opts: RevalidateOptions): Promise
     }
     if (artifactSinks.length > 0 && artifact.provenance.sink_ledger === null) {
       b.fail("exclusion-mismatch", "explicit sink exclusions present without governed sink-ledger provenance");
+    }
+    // ── R4: governed sink exclusions REQUIRE the exact ledger bytes ───────
+    // The mandatory gate can never accept a sink-bearing artifact on
+    // provenance metadata alone: the EXACT governed ledger bytes must be
+    // supplied (the production handoff retrieves them from the same
+    // producer run) and are digest-bound and fully re-validated below.
+    if (artifactSinks.length > 0 && opts.sinkLedgerBytes === undefined) {
+      b.fail(
+        "sink-ledger-required",
+        "artifact contains governed sink exclusions but NO governed sink-ledger bytes were supplied to the mandatory gate — publication cannot proceed without the exact ledger (R4 fail-closed)",
+      );
     }
     if (artifactSinks.length > 0 && artifact.provenance.sink_ledger !== null) {
       if (BigInt(artifactSinks.length) !== artifact.provenance.sink_ledger.entry_count) {

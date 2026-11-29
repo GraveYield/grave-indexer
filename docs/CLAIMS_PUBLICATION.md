@@ -596,16 +596,38 @@ owner decision P2 (`GY-M1-OWNER-DECISIONS-001.md` §7) defines it.
   consistent-state protocol: every read after the anchor carries
   `minContextSlot`; served context slots below the anchor, supply drift, or
   a missing context slot fail closed);
+* an ANCHOR-FRESHNESS gate: the independent anchor slot must be at least as
+  recent as the artifact's `snapshot_slot` (`anchor >= snapshot_slot`) — a
+  second RPC that is behind the snapshot state can never produce a PASS,
+  no matter how the balances and supply compare (machine-readable failure
+  `anchor-behind-snapshot`; both values are recorded in the evidence);
+* the Solana JSON-RPC wire contract is enforced on every request: the
+  commitment is sent as the STRING config value (`confirmed`/`finalized`,
+  explicitly validated before use), and every `getProgramAccounts` request
+  carries `withContext: true` — a plain-array response (the standard shape
+  when context is not requested) is rejected fail-closed, as is any
+  missing, malformed, or non-integer context slot;
 * UNCX `TokenLock` evidence (146-byte layout, discriminator, PDA
   re-derivation, `(amm_id, lp_mint)` binding) with custody resolution and
   beneficial-owner attribution reproduced exactly (`builder.rs` steps 4b–8);
 * the leaf set (zero-balance exclusions, governed sink exclusions, custody
   removal, attribution merge), compared holder-for-holder and
   balance-for-balance against the artifact entries;
-* the governed sink ledger when its bytes are supplied: SHA-256 digest
-  binding to `provenance.sink_ledger.input_sha256`, full schema/identity
-  validation, and owner/balance/token-account reconciliation against the
-  independent enumeration;
+* the governed sink ledger: REQUIRED bytes whenever the artifact contains
+  governed sink exclusions (`sink-ledger-required` failure otherwise —
+  provenance metadata alone is never sufficient). The EXACT ledger bytes
+  the producer ran with are transported across the handoff itself: the
+  producer workflow uploads them as a `sink-ledger.json` run artifact of
+  the SAME producer run, the handoff retrieves them with the full
+  artifact-identity discipline (run binding, expiry, size caps, CRC) and
+  authenticates them by SHA-256 digest match against the artifact's
+  provenance `input_sha256` (a mismatch fails closed at the handoff), and
+  the publication CLI supplies exactly those bytes to the gate — there is
+  NO CLI flag and NO environment variable for the ledger, so the
+  production publication path cannot omit or substitute it. Full
+  schema/identity validation, pool/AMM/mint binding, owner/token-account/
+  balance reconciliation, and approval/reviewer-evidence checks are
+  re-validated against the independent enumeration;
 * the Merkle tree from a DELIBERATELY SEPARATE implementation (leaf =
   `SHA256(pubkey32 ‖ u64le)`, sorted-pair parents, odd-node promotion):
   root, every leaf, and every proof are re-derived and compared; proofs are

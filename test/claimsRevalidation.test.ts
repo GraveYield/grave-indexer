@@ -18,7 +18,7 @@
 //      independent re-derivation can never silently drift from the
 //      convention it audits.
 
-import "./installOfflineGithubFetch.js";
+import { offlineGithubFetch } from "./installOfflineGithubFetch.js";
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -49,9 +49,11 @@ import {
 } from "../src/claimsRevalidation.js";
 import {
   CLAIMS_REVALIDATION_ASSET_NAME,
+  ClaimsPublicationError,
   InMemoryClaimsReleaseStore,
   runClaimsPublicationSequence,
 } from "../src/claimsPublication.js";
+import { revalidationGateFromEnv } from "../src/claimsPublishCli.js";
 import type { ClaimsProducerHandoffResult } from "../src/claimsProducerHandoff.js";
 import { claimsTrustedProducerEvidenceFromHandoff } from "../src/claimsPublication.js";
 import { verifiedHandoffForPublicationInput } from "./verifiedHandoffFixture.js";
@@ -128,10 +130,20 @@ interface ChainState {
   tokenAccounts: TokenAccountRecord[];
   locks: Array<{ address: string; data: Uint8Array }>;
   /** Adversarial overrides (null/undefined = faithful behavior). */
+  /** Served context slot for the INITIAL supply read (the anchor). */
+  anchorSlotOverride: number | null;
   enumerationSlotOverride: number | null;
   finalSlotOverride: number | null;
   finalSupplyOverride: bigint | null;
   lockSlotOverride: number | null;
+  /** Respond to the SPL enumeration with a PLAIN array (standard RPC
+   * behavior when withContext is not honored) even though the verifier
+   * always requests withContext:true — the verifier must reject this. */
+  plainArrayEnumeration: boolean;
+  /** Same adversarial shape for the UNCX lock enumeration. */
+  plainArrayLocks: boolean;
+  /** Serve a malformed (non-integer) enumeration context slot. */
+  malformedEnumContext: boolean;
 }
 
 interface World {
@@ -146,6 +158,8 @@ interface World {
   mint: PublicKey;
   supply: bigint;
   fetch: typeof fetch;
+  /** Every JSON-RPC request the verifier issued (serialized method + params). */
+  rpcLog: Array<{ method: string; params: unknown[] }>;
 }
 
 function encodeSplTokenAccount(mint: Uint8Array, owner: PublicKey, amount: bigint): Uint8Array {
@@ -232,10 +246,14 @@ async function buildWorld(spec: WorldSpec): Promise<World> {
     mintSupply: supply,
     tokenAccounts: accounts,
     locks: lockRecords,
+    anchorSlotOverride: null,
     enumerationSlotOverride: null,
     finalSlotOverride: null,
     finalSupplyOverride: null,
     lockSlotOverride: null,
+    plainArrayEnumeration: false,
+    plainArrayLocks: false,
+    malformedEnumContext: false,
   };
 
   // ── Governed sink ledger (exact producer schema) ────────────────────────
@@ -363,16 +381,44 @@ async function buildWorld(spec: WorldSpec): Promise<World> {
   // Sanity: the artifact MUST pass the D4 structural gate as built.
   verifyClaimsArtifactBytes(artifactBytes);
 
-  // ── Mock second-RPC fetch ───────────────────────────────────────────────
+  // ── Mock second-RPC fetch — ENFORCES the actual Solana JSON-RPC wire
+  // contract (R1/R2 review correction): a config whose commitment is not a
+  // supported STRING (a nested object, omitted, or an unintended value) is
+  // rejected with a JSON-RPC error; getProgramAccounts WITHOUT
+  // `withContext: true` receives the standard PLAIN-array response (never a
+  // context-wrapped one). The mock therefore cannot mask a request-shape
+  // defect: a verifier that constructs the wrong request fails here. ──────
+  const rpcLog: Array<{ method: string; params: unknown[] }> = [];
+  const rpcError = (id: number, code: number, message: string): Response =>
+    new Response(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }), { status: 200 });
   const fetchMock: typeof fetch = async (_url, init) => {
     const body = JSON.parse(String(init?.body ?? "{}")) as { id: number; method: string; params: unknown[] };
+    rpcLog.push({ method: body.method, params: body.params });
     const respond = (result: unknown): Response =>
       new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }), { status: 200 });
+    // Wire-contract validation of the CONFIG object (params[1]).
+    const cfg = body.params[1] as Record<string, unknown> | undefined;
+    if (typeof cfg !== "object" || cfg === null || Array.isArray(cfg)) {
+      return rpcError(body.id, -32602, "invalid request config: expected an options object");
+    }
+    // R1: commitment MUST be the string value ("confirmed" | "finalized").
+    // A nested { commitment: … } object, an omission, or any other value is
+    // a malformed request — exactly how a standard Solana RPC responds.
+    if (typeof cfg["commitment"] !== "string" || (cfg["commitment"] !== "confirmed" && cfg["commitment"] !== "finalized")) {
+      return rpcError(body.id, -32602, "invalid commitment config: expected the string \"confirmed\" or \"finalized\"");
+    }
+    if (cfg["encoding"] !== "base64") {
+      return rpcError(body.id, -32602, "invalid encoding config: expected \"base64\"");
+    }
+    // minContextSlot, when present, must be a non-negative integer.
+    if (cfg["minContextSlot"] !== undefined && (typeof cfg["minContextSlot"] !== "number" || !Number.isSafeInteger(cfg["minContextSlot"]) || (cfg["minContextSlot"] as number) < 0)) {
+      return rpcError(body.id, -32602, "invalid minContextSlot config: expected a non-negative integer");
+    }
     if (body.method === "getAccountInfo") {
       const asked = body.params[0] as string;
-      const withMin = (body.params[1] as { minContextSlot?: number } | undefined)?.minContextSlot;
+      const withMin = cfg["minContextSlot"] as number | undefined;
       const isFinal = withMin !== undefined;
-      const slotServed = isFinal ? (chain.finalSlotOverride ?? chain.slot) : chain.slot;
+      const slotServed = isFinal ? (chain.finalSlotOverride ?? chain.slot) : (chain.anchorSlotOverride ?? chain.slot);
       if (asked === mint.toBase58()) {
         const amount = isFinal && chain.finalSupplyOverride !== null ? chain.finalSupplyOverride : chain.mintSupply;
         return respond({
@@ -386,8 +432,32 @@ async function buildWorld(spec: WorldSpec): Promise<World> {
       return respond({ context: { slot: slotServed }, value: null });
     }
     if (body.method === "getProgramAccounts") {
+      // R2: a standard Solana RPC returns a PLAIN array unless the request
+      // explicitly carries withContext: true — the mock models exactly that.
+      if (cfg["withContext"] !== true) {
+        return respond([]); // plain array: NO context, NO value wrapper
+      }
+      const filters = cfg["filters"];
+      if (!Array.isArray(filters)) {
+        return rpcError(body.id, -32602, "invalid filters config: expected an array");
+      }
       const program = body.params[0] as string;
       if (program === SPL_TOKEN_PROGRAM.toBase58()) {
+        if (chain.malformedEnumContext) {
+          return respond({ context: { slot: "not-a-slot" }, value: [] });
+        }
+        if (chain.plainArrayEnumeration) {
+          // Adversarial RPC: context NOT honored even though requested.
+          return respond(chain.tokenAccounts.map((r) => ({
+            pubkey: r.address,
+            account: {
+              data: [
+                Buffer.from(encodeSplTokenAccount(r.mint, new PublicKey(r.owner), r.amount)).toString("base64"),
+                "base64",
+              ],
+            },
+          })));
+        }
         return respond({
           context: { slot: chain.enumerationSlotOverride ?? chain.slot },
           value: chain.tokenAccounts.map((r) => ({
@@ -402,6 +472,12 @@ async function buildWorld(spec: WorldSpec): Promise<World> {
         });
       }
       if (program === UNCX_PROGRAM.toBase58()) {
+        if (chain.plainArrayLocks) {
+          return respond(chain.locks.map((l) => ({
+            pubkey: l.address,
+            account: { data: [Buffer.from(l.data).toString("base64"), "base64"] },
+          })));
+        }
         return respond({
           context: { slot: chain.lockSlotOverride ?? chain.slot },
           value: chain.locks.map((l) => ({
@@ -412,10 +488,7 @@ async function buildWorld(spec: WorldSpec): Promise<World> {
       }
       return respond({ context: { slot: chain.slot }, value: [] });
     }
-    return new Response(
-      JSON.stringify({ jsonrpc: "2.0", id: body.id, error: { code: -32601, message: "method not found" } }),
-      { status: 200 },
-    );
+    return rpcError(body.id, -32601, "method not found");
   };
 
   return {
@@ -430,6 +503,7 @@ async function buildWorld(spec: WorldSpec): Promise<World> {
     mint,
     supply,
     fetch: fetchMock,
+    rpcLog,
   };
 }
 
@@ -905,6 +979,216 @@ describe("D5 adversarial revalidation (fail-closed)", () => {
 });
 
 // ---------------------------------------------------------------------------
+// 4b. RPC wire contract (R1+R2) — the mock ENFORCES the real Solana
+// JSON-RPC contract, so a request-shape defect fails the battery instead of
+// being masked by a permissive mock.
+// ---------------------------------------------------------------------------
+
+describe("D5 RPC wire contract (R1+R2)", () => {
+  test("every request carries a STRING commitment; program-account requests carry withContext:true + integer minContextSlot", async () => {
+    const sinkOwner = key(0x93);
+    const lockOwner = key(0x94);
+    const w = await buildWorld({
+      holders: [{ owner: lockOwner, balance: 3_000n }],
+      sink: { owner: sinkOwner, balance: 500n },
+      locks: [{ globalId: 41n, amount: 700n, owner: lockOwner }],
+      commitment: "finalized",
+    });
+    const ev = await revalidate(w, { sinkLedgerBytes: w.ledgerBytes as Uint8Array });
+    assert.equal(ev.decision, "pass");
+    assert.ok(w.rpcLog.length >= 4, "all four RPC request kinds were issued");
+    for (const req of w.rpcLog) {
+      const cfg = req.params[1] as Record<string, unknown>;
+      // R1: commitment is the string value — an object/omission would have
+      // been rejected by the wire-contract mock before any response.
+      assert.equal(typeof cfg["commitment"], "string", `${req.method}: commitment must be a string`);
+      assert.ok(cfg["commitment"] === "confirmed" || cfg["commitment"] === "finalized", `${req.method}: supported commitment`);
+      assert.ok(!((typeof cfg["commitment"] === "object" && cfg["commitment"] !== null)), `${req.method}: commitment must not be an object`);
+      if (req.method === "getProgramAccounts") {
+        // R2: context MUST be requested explicitly.
+        assert.equal(cfg["withContext"], true, `${req.method}: withContext must be true`);
+        assert.equal(typeof cfg["minContextSlot"], "number", `${req.method}: minContextSlot must be an integer`);
+        assert.ok(Number.isSafeInteger(cfg["minContextSlot"] as number));
+      }
+    }
+    const methods = w.rpcLog.map((r) => r.method);
+    assert.ok(methods.filter((m) => m === "getAccountInfo").length === 2, "anchor + final supply reads");
+    assert.ok(methods.filter((m) => m === "getProgramAccounts").length === 2, "SPL enumeration + UNCX enumeration");
+  });
+
+  test("the mock rejects a nested-object commitment, an omitted commitment, and an unsupported value (wire self-check)", async () => {
+    const w = await buildWorld({ holders: [{ owner: key(0x95), balance: 1_000n }] });
+    const call = async (cfg: unknown): Promise<{ error?: { code: number } }> => {
+      const res = await w.fetch("http://revalidation-secondary.invalid", {
+        method: "POST",
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getAccountInfo", params: [w.mint.toBase58(), cfg] }),
+      });
+      return (await res.json()) as { error?: { code: number } };
+    };
+    // The EXACT defect R1 corrects: a nested { commitment: … } object.
+    const nested = await call({ encoding: "base64", commitment: { commitment: "confirmed" } });
+    assert.equal(nested.error?.code, -32602);
+    // Omitted commitment.
+    const omitted = await call({ encoding: "base64" });
+    assert.equal(omitted.error?.code, -32602);
+    // Unsupported commitment value.
+    const unsupported = await call({ encoding: "base64", commitment: "processed" });
+    assert.equal(unsupported.error?.code, -32602);
+  });
+
+  test("a plain-array enumeration response (withContext not honored) is rejected fail-closed", async () => {
+    const w = await buildWorld({ holders: [{ owner: key(0x96), balance: 5_000n }] });
+    w.chain.plainArrayEnumeration = true;
+    await expectRejection(w, "state-anchor-missing");
+  });
+
+  test("a plain-array UNCX lock response (withContext not honored) is rejected fail-closed", async () => {
+    const lockOwner = key(0x97);
+    const w = await buildWorld({
+      holders: [{ owner: lockOwner, balance: 3_000n }],
+      locks: [{ globalId: 42n, amount: 500n, owner: lockOwner }],
+    });
+    w.chain.plainArrayLocks = true;
+    await expectRejection(w, "state-anchor-missing");
+  });
+
+  test("a malformed (non-integer) enumeration context slot is rejected fail-closed", async () => {
+    const w = await buildWorld({ holders: [{ owner: key(0x98), balance: 5_000n }] });
+    w.chain.malformedEnumContext = true;
+    await expectRejection(w, "state-anchor-missing");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 4c. Independent anchor freshness (R3): the anchor MUST be at least as
+// recent as the artifact snapshot slot. Matching balances and supply can
+// never substitute for freshness.
+// ---------------------------------------------------------------------------
+
+describe("D5 independent anchor freshness (R3)", () => {
+  test("anchor EQUAL to the artifact snapshot slot is accepted (all other checks pass)", async () => {
+    const w = await buildWorld({ holders: [{ owner: key(0x99), balance: 4_000n }] });
+    const ev = await revalidate(w);
+    assert.equal(ev.decision, "pass");
+    assert.equal(ev.anchor_slot, String(w.snapshotSlot));
+    assert.equal(ev.artifact_snapshot_slot, String(w.snapshotSlot));
+    assert.ok(ev.checks.some((c) => c.id === "anchor-freshness"), "the freshness check is recorded");
+  });
+
+  test("anchor GREATER than the artifact snapshot slot is accepted (all other checks pass)", async () => {
+    const w = await buildWorld({ holders: [{ owner: key(0x9a), balance: 4_000n }] });
+    const later = w.snapshotSlot + 500;
+    w.chain.anchorSlotOverride = later;
+    w.chain.enumerationSlotOverride = later;
+    w.chain.finalSlotOverride = later;
+    w.chain.lockSlotOverride = later;
+    const ev = await revalidate(w);
+    assert.equal(ev.decision, "pass");
+    assert.equal(ev.anchor_slot, String(later));
+    assert.equal(ev.artifact_snapshot_slot, String(w.snapshotSlot));
+  });
+
+  test("anchor OLDER than the artifact snapshot slot is REJECTED even though balances and total supply match", async () => {
+    const w = await buildWorld({ holders: [{ owner: key(0x9b), balance: 4_000n }] });
+    // The chain state is otherwise FAITHFUL: every balance and the total
+    // supply agree with the artifact. Only the anchor is stale — and that
+    // alone must fail closed (R3).
+    w.chain.anchorSlotOverride = w.snapshotSlot - 10;
+    const err = await expectRejection(w, "anchor-behind-snapshot");
+    assert.ok(err.message.includes("OLDER than the artifact snapshot slot"), "explicit machine-readable reason");
+    assert.ok(err.evidence !== null);
+    assert.equal(err.evidence?.artifact_snapshot_slot, String(w.snapshotSlot));
+  });
+
+  test("a malformed artifact snapshot_slot (zero) is rejected by the structural gate", async () => {
+    const w = await buildWorld({ holders: [{ owner: key(0x9c), balance: 4_000n }] });
+    const doc = JSON.parse(w.artifactText) as Record<string, unknown>;
+    doc["snapshot_slot"] = 0;
+    w.artifactBytes = Buffer.from(JSON.stringify(doc) + "\n", "utf8");
+    await expectRejection(w, "artifact-structure");
+  });
+
+  test("a malformed artifact snapshot_slot (non-integer) is rejected by the structural gate", async () => {
+    const w = await buildWorld({ holders: [{ owner: key(0x9d), balance: 4_000n }] });
+    const doc = JSON.parse(w.artifactText) as Record<string, unknown>;
+    doc["snapshot_slot"] = 1.5;
+    w.artifactBytes = Buffer.from(JSON.stringify(doc) + "\n", "utf8");
+    await expectRejection(w, "artifact-structure");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 4d. Governed sink-ledger REQUIRED at the mandatory gate (R4): a
+// sink-bearing artifact can never pass on provenance metadata alone.
+// ---------------------------------------------------------------------------
+
+describe("D5 governed sink-ledger required at the gate (R4)", () => {
+  function sinkWorld(): ReturnType<typeof buildWorld> {
+    return buildWorld({
+      holders: [{ owner: key(0xb1), balance: 5_000n }],
+      sink: { owner: key(0xb2), balance: 500n },
+    });
+  }
+
+  test("sink-bearing artifact WITHOUT ledger bytes → fail closed (sink-ledger-required)", async () => {
+    const w = await sinkWorld();
+    await expectRejection(w, "sink-ledger-required");
+  });
+
+  test("ledger with a mismatched pool binding → sink-ledger-mismatch", async () => {
+    const w = await sinkWorld();
+    const doc = JSON.parse((w.ledgerBytes as Buffer).toString("utf8")) as { pool_address: string };
+    doc.pool_address = key(0xb3).toBase58();
+    await expectRejection(w, "sink-ledger-mismatch", {
+      sinkLedgerBytes: Buffer.from(JSON.stringify(doc, null, 2) + "\n", "utf8"),
+    });
+  });
+
+  test("ledger with a mismatched AMM program binding → sink-ledger-mismatch", async () => {
+    const w = await sinkWorld();
+    const doc = JSON.parse((w.ledgerBytes as Buffer).toString("utf8")) as { amm_program_id: string };
+    doc.amm_program_id = key(0xb4).toBase58();
+    await expectRejection(w, "sink-ledger-mismatch", {
+      sinkLedgerBytes: Buffer.from(JSON.stringify(doc, null, 2) + "\n", "utf8"),
+    });
+  });
+
+  test("ledger entry whose token_account does not carry the declared balance → sink-ledger-mismatch", async () => {
+    const w = await sinkWorld();
+    const doc = JSON.parse((w.ledgerBytes as Buffer).toString("utf8")) as { entries: Array<{ token_account: string }> };
+    doc.entries[0]!.token_account = key(0xb5).toBase58();
+    await expectRejection(w, "sink-ledger-mismatch", {
+      sinkLedgerBytes: Buffer.from(JSON.stringify(doc, null, 2) + "\n", "utf8"),
+    });
+  });
+
+  test("ledger entry with EMPTY independent reviewer evidence → sink-ledger-mismatch", async () => {
+    const w = await sinkWorld();
+    const doc = JSON.parse((w.ledgerBytes as Buffer).toString("utf8")) as { entries: Array<{ independent_reviewer: string }> };
+    doc.entries[0]!.independent_reviewer = "";
+    await expectRejection(w, "sink-ledger-mismatch", {
+      sinkLedgerBytes: Buffer.from(JSON.stringify(doc, null, 2) + "\n", "utf8"),
+    });
+  });
+
+  test("ledger entry with EMPTY approval identities → sink-ledger-mismatch", async () => {
+    const w = await sinkWorld();
+    const doc = JSON.parse((w.ledgerBytes as Buffer).toString("utf8")) as { entries: Array<{ approval_identities: string[] }> };
+    doc.entries[0]!.approval_identities = [];
+    await expectRejection(w, "sink-ledger-mismatch", {
+      sinkLedgerBytes: Buffer.from(JSON.stringify(doc, null, 2) + "\n", "utf8"),
+    });
+  });
+
+  test("a no-sink artifact WITHOUT ledger bytes follows the explicit valid no-sink path", async () => {
+    const w = await buildWorld({ holders: [{ owner: key(0xb6), balance: 4_000n }] });
+    const ev = await revalidate(w);
+    assert.equal(ev.decision, "pass");
+    assert.equal(ev.sink_ledger, null);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // 5. Publication-sequence integration (cross-layer).
 // ---------------------------------------------------------------------------
 
@@ -1043,6 +1327,141 @@ describe("D5 publication integration", () => {
       const copy = JSON.parse(JSON.stringify(ev)) as ClaimsRevalidationEvidence;
       mutate(copy);
       assert.throws(() => validateRevalidationEvidenceBinding(copy, expected), ClaimsRevalidationError);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 5b. Production publication wiring (R4) — the REAL claimsPublishCli gate
+// constructor (`revalidationGateFromEnv`), exercised end-to-end: the
+// governed ledger flows from the verified handoff into the mandatory gate,
+// with NO CLI flag and NO environment variable for the ledger.
+// ---------------------------------------------------------------------------
+
+describe("D5 production publication wiring (R4)", () => {
+  const SOURCE_COMMIT = "b".repeat(40);
+  const ENV_KEY = "GY_REVALIDATION_RPC_URL";
+  let savedEnv: string | undefined;
+
+  // (Local copy of the publication-input builder from the integration
+  // describe above, bound to THIS describe's source commit.)
+  function publicationInput(f: World, revalidation: ClaimsRevalidationGate): {
+    store: InMemoryClaimsReleaseStore;
+    input: Parameters<typeof runClaimsPublicationSequence>[0]["input"];
+  } {
+    const bytes = Buffer.from(f.artifactBytes);
+    return {
+      store: new InMemoryClaimsReleaseStore(),
+      input: {
+        artifactBytes: bytes,
+        sourceCommit: SOURCE_COMMIT,
+        producer: { identity: "grave-snapshotter-cli", version: "d5-test" },
+        publishedAtUnixMs: 1_800_000_000_000,
+        trustedProducer: null as unknown as ReturnType<typeof claimsTrustedProducerEvidenceFromHandoff>,
+        verifiedHandoff: null as unknown as ClaimsProducerHandoffResult,
+        revalidation,
+      },
+    };
+  }
+
+  function useRpcEnv(value: string | undefined): void {
+    if (value === undefined) delete process.env[ENV_KEY];
+    else process.env[ENV_KEY] = value;
+  }
+
+  test("the CLI gate built from the handoff supplies the governed ledger and publishes a sink-bearing artifact", async () => {
+    const sinkOwner = key(0xc1);
+    const lockOwner = key(0xc2);
+    const w = await buildWorld({
+      holders: [{ owner: lockOwner, balance: 6_000n }],
+      sink: { owner: sinkOwner, balance: 500n },
+      locks: [{ globalId: 51n, amount: 900n, owner: lockOwner }],
+    });
+    savedEnv = process.env[ENV_KEY];
+    useRpcEnv(MOCK_RPC_URL);
+    try {
+      // The REAL handoff pipeline (Actions mock) mints a verifier-issued
+      // handoff carrying the exact governed ledger bytes for THIS run.
+      const handoff = await verifiedHandoffForPublicationInput(w.artifactBytes, SOURCE_COMMIT, {
+        sinkLedgerBytes: w.ledgerBytes as Uint8Array,
+      });
+      assert.ok(handoff.sinkLedgerBytes instanceof Uint8Array, "the handoff carries the governed ledger");
+      assert.equal(handoff.sinkLedgerSha256Hex, sha256Hex(w.ledgerBytes as Uint8Array));
+      // Route the gate's RPC calls to the mock second RPC (the dispatcher is
+      // the process-global fetch the production transport binds by default).
+      const previous = offlineGithubFetch.current;
+      offlineGithubFetch.current = w.fetch;
+      try {
+        // The EXACT production gate constructor from claimsPublishCli.ts.
+        const gate = revalidationGateFromEnv(handoff);
+        const { store, input } = publicationInput(w, gate);
+        input.trustedProducer = claimsTrustedProducerEvidenceFromHandoff(handoff);
+        input.verifiedHandoff = handoff;
+        const result = await runClaimsPublicationSequence({ store, input });
+        assert.equal(result.revalidation.decision, "pass");
+        assert.equal(result.revalidation.sink_ledger?.verified, true);
+        assert.equal(result.revalidation.sink_ledger?.input_sha256, sha256Hex(w.ledgerBytes as Uint8Array));
+      } finally {
+        offlineGithubFetch.current = previous;
+      }
+    } finally {
+      useRpcEnv(savedEnv);
+    }
+  });
+
+  test("a handoff WITHOUT ledger bytes can never publish a sink-bearing artifact (zero side effects)", async () => {
+    const sinkOwner = key(0xc3);
+    const w = await buildWorld({
+      holders: [{ owner: key(0xc4), balance: 6_000n }],
+      sink: { owner: sinkOwner, balance: 500n },
+    });
+    savedEnv = process.env[ENV_KEY];
+    useRpcEnv(MOCK_RPC_URL);
+    try {
+      // A handoff minted for a NO-SINK artifact carries no ledger bytes —
+      // point the publication input at a sink-bearing artifact instead: the
+      // production gate MUST fail closed (sink-ledger-required) and the
+      // publication must have ZERO side effects.
+      const handoff = await verifiedHandoffForPublicationInput(
+        (await buildWorld({ holders: [{ owner: key(0xc5), balance: 1_000n }] })).artifactBytes,
+        SOURCE_COMMIT,
+      );
+      assert.equal(handoff.sinkLedgerBytes, null);
+      const previous = offlineGithubFetch.current;
+      offlineGithubFetch.current = w.fetch;
+      try {
+        const gate = revalidationGateFromEnv(handoff);
+        const { store, input } = publicationInput(w, gate);
+        input.trustedProducer = claimsTrustedProducerEvidenceFromHandoff(handoff);
+        input.verifiedHandoff = handoff;
+        await assert.rejects(() => runClaimsPublicationSequence({ store, input }), (err: unknown) => {
+          assert.ok(err instanceof Error && err.message.includes("sink-ledger-required"), err instanceof Error ? err.message : String(err));
+          return true;
+        });
+        assert.deepEqual(await store.listTags(), [], "ZERO side effects");
+        assert.equal(await store.stableRefSha(), null, "the stable pointer stays untouched");
+      } finally {
+        offlineGithubFetch.current = previous;
+      }
+    } finally {
+      useRpcEnv(savedEnv);
+    }
+  });
+
+  test("a missing GY_REVALIDATION_RPC_URL fails closed BEFORE any gate is built", () => {
+    savedEnv = process.env[ENV_KEY];
+    useRpcEnv(undefined);
+    try {
+      assert.throws(
+        () =>
+          revalidationGateFromEnv({
+            sinkLedgerBytes: null,
+            sinkLedgerSha256Hex: null,
+          } as unknown as Parameters<typeof revalidationGateFromEnv>[0]),
+        ClaimsPublicationError,
+      );
+    } finally {
+      useRpcEnv(savedEnv);
     }
   });
 });

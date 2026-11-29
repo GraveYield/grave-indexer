@@ -42,6 +42,8 @@
 // falling back to the publication token only when the two coincide (e.g.
 // a same-repo rehearsal). The two concerns are never swapped silently:
 
+import { pathToFileURL } from "node:url";
+
 import { GitHubClaimsReleaseStore } from "./claimsGitHubStore.js";
 import {
   runClaimsPublicationSequence,
@@ -61,6 +63,7 @@ import {
   fetchVerifiedClaimsArtifact,
   publishVerifiedProducerArtifact,
   type ClaimsProducerExpectations,
+  type ClaimsProducerHandoffResult,
 } from "./claimsProducerHandoff.js";
 
 interface Args {
@@ -153,15 +156,26 @@ function expectationsFromArgs(args: Args): ClaimsProducerExpectations {
  * printed, echoed, or included in errors; only its safe endpoint kind is
  * recorded in the evidence. A missing or unusable value fails closed
  * BEFORE any publication side effect — revalidation cannot be skipped.
+ *
+ * R4: the gate is built WITH the governed sink-ledger bytes retrieved by
+ * the verified handoff from the SAME producer run (`handoff.sinkLedgerBytes`,
+ * digest-bound to the artifact's provenance). There is NO CLI flag and NO
+ * environment variable for the ledger — the production publication path
+ * cannot omit or substitute it, and the gate itself fails closed if a
+ * sink-bearing artifact is ever verified without the exact ledger bytes.
  */
-function revalidationGateFromEnv(): ClaimsRevalidationGate {
+export function revalidationGateFromEnv(handoff: ClaimsProducerHandoffResult): ClaimsRevalidationGate {
   const rpcUrl = process.env["GY_REVALIDATION_RPC_URL"] ?? "";
   if (rpcUrl.trim().length === 0) {
     throw new ClaimsPublicationError(
       "GY_REVALIDATION_RPC_URL is required: claims publication runs independent second-RPC revalidation (D5) and has no skip path",
     );
   }
-  return claimsRevalidationGate({ rpcUrl });
+  const gateOpts: { rpcUrl: string; sinkLedgerBytes?: Uint8Array } = { rpcUrl };
+  if (handoff.sinkLedgerBytes !== null) {
+    gateOpts.sinkLedgerBytes = handoff.sinkLedgerBytes;
+  }
+  return claimsRevalidationGate(gateOpts);
 }
 
 async function main(): Promise<number> {
@@ -196,9 +210,15 @@ async function main(): Promise<number> {
   }
 
   const store = new GitHubClaimsReleaseStore({ repo: args.repo, token });
-  // D5: REQUIRED independent revalidation — resolved from the environment
-  // before anything else happens (fail-closed on absence).
-  const revalidation = revalidationGateFromEnv();
+  // D5: the independent revalidation endpoint is REQUIRED — fail closed on
+  // absence BEFORE the handoff and before any publication side effect.
+  // (The gate object itself is built inside the publish callback, where the
+  // verified handoff carries the governed sink-ledger bytes — R4.)
+  if ((process.env["GY_REVALIDATION_RPC_URL"] ?? "").trim().length === 0) {
+    throw new ClaimsPublicationError(
+      "GY_REVALIDATION_RPC_URL is required: claims publication runs independent second-RPC revalidation (D5) and has no skip path",
+    );
+  }
   // P125-01 evidence propagation (R1): the publish callback receives the
   // TYPED handoff result. The trusted-producer evidence persisted in the
   // immutable manifest is derived EXCLUSIVELY from that validated result
@@ -219,7 +239,7 @@ async function main(): Promise<number> {
           publishedAtUnixMs: Date.now(),
           trustedProducer: claimsTrustedProducerEvidenceFromHandoff(handoff),
           verifiedHandoff: handoff,
-          revalidation,
+          revalidation: revalidationGateFromEnv(handoff),
         },
       }),
   });
@@ -230,10 +250,15 @@ async function main(): Promise<number> {
   return 0;
 }
 
-main().then(
-  (code) => process.exit(code),
-  (err: unknown) => {
-    process.stderr.write(`claims publication FAILED: ${err instanceof Error ? err.message : String(err)}\n`);
-    process.exit(1);
-  },
-);
+// Run ONLY when executed directly (not when imported by tests): tests
+// exercise the exported `revalidationGateFromEnv` production wiring without
+// triggering a dispatch.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().then(
+    (code) => process.exit(code),
+    (err: unknown) => {
+      process.stderr.write(`claims publication FAILED: ${err instanceof Error ? err.message : String(err)}\n`);
+      process.exit(1);
+    },
+  );
+}

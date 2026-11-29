@@ -113,6 +113,9 @@ interface Fixture {
   snapshotSlot: number;
   pool: string;
   mint: string;
+  /** The governed ledger bytes matching the fixture's provenance digest
+   * (R4: transported across the handoff for a sink-bearing artifact). */
+  ledgerBytes: Buffer;
 }
 
 function buildFixture(opts: FixtureOptions = {}): Fixture {
@@ -240,6 +243,7 @@ function buildFixture(opts: FixtureOptions = {}): Fixture {
     snapshotSlot: 123,
     pool: pool.toBase58(),
     mint: mint.toBase58(),
+    ledgerBytes,
   };
 }
 
@@ -352,7 +356,7 @@ const DEFAULT_PUBLICATION_COMMIT = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
  * now be refused by the publication boundary.
  */
 async function handoffFor(f: Fixture, sourceCommit: string = DEFAULT_PUBLICATION_COMMIT): Promise<ClaimsProducerHandoffResult> {
-  return verifiedHandoffForPublicationInput(f.bytes, sourceCommit);
+  return verifiedHandoffForPublicationInput(f.bytes, sourceCommit, { sinkLedgerBytes: f.ledgerBytes });
 }
 
 /**

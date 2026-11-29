@@ -107,6 +107,9 @@ interface Fixture {
   rootHex: string;
   pool: string;
   mint: string;
+  /** The governed ledger bytes matching the fixture's provenance digest
+   * (R4: transported across the handoff for a sink-bearing artifact). */
+  ledgerBytes: Buffer;
 }
 
 function buildFixture(): Fixture {
@@ -204,6 +207,7 @@ function buildFixture(): Fixture {
     rootHex: Buffer.from(tree.root()).toString("hex"),
     pool: POOL.toBase58(),
     mint: MINT.toBase58(),
+    ledgerBytes,
   };
 }
 
@@ -218,7 +222,7 @@ const COMMIT_2 = "c".repeat(40);
  * exactly as production enforces it.
  */
 async function handoffFor(f: Fixture, sourceCommit: string): Promise<ClaimsProducerHandoffResult> {
-  return verifiedHandoffForPublicationInput(f.bytes, sourceCommit);
+  return verifiedHandoffForPublicationInput(f.bytes, sourceCommit, { sinkLedgerBytes: f.ledgerBytes });
 }
 
 /** Canonical VALID evidence derived EXCLUSIVELY from the authentic handoff. */

@@ -182,11 +182,15 @@ function canonicalValidArtifactBytes(): Uint8Array {
 /**
  * The controlled Actions-API mock (registry + run + artifacts + zip) and the
  * matching verifier expectations for `bytes` bound to `sourceCommit`.
+ *
+ * R4: when `opts.sinkLedgerBytes` is provided, the mock ALSO serves the
+ * governed sink-ledger run artifact (`sink-ledger.json`) from the same run —
+ * modeling the producer workflow's ledger upload.
  */
 export function verifierFixtureMock(
   bytes: Uint8Array,
   sourceCommit: string,
-  opts?: { runId?: number; artifactId?: number },
+  opts?: { runId?: number; artifactId?: number; sinkLedgerBytes?: Uint8Array },
 ): { fetchImpl: typeof fetch; zip: Uint8Array; expectations: ClaimsProducerExpectations } {
   if (!/^[0-9a-f]{40}$/.test(sourceCommit)) {
     throw new Error(`verifierFixtureMock: sourceCommit must be 40-hex (got ${JSON.stringify(sourceCommit)})`);
@@ -194,6 +198,38 @@ export function verifierFixtureMock(
   const runId = opts?.runId ?? FIXTURE_RUN_ID;
   const artifactId = opts?.artifactId ?? FIXTURE_ARTIFACT_ID;
   const zip = storedZip(CLAIMS_PRODUCER_ARTIFACT_NAME, bytes);
+  const ledgerArtifactId = artifactId + 1;
+  const ledgerZip = opts?.sinkLedgerBytes !== undefined
+    ? storedZip("sink-ledger.json", opts.sinkLedgerBytes)
+    : null;
+  const artifacts = [
+    {
+      id: artifactId,
+      name: CLAIMS_PRODUCER_ARTIFACT_NAME,
+      expired: false,
+      size_in_bytes: zip.length,
+      workflow_run: {
+        id: runId,
+        head_sha: sourceCommit,
+        head_branch: TRUSTED_CLAIMS_PRODUCER_BRANCH,
+        workflow_id: FIXTURE_WORKFLOW_ID,
+      },
+    },
+    ...(ledgerZip !== null
+      ? [{
+          id: ledgerArtifactId,
+          name: "sink-ledger.json",
+          expired: false,
+          size_in_bytes: ledgerZip.length,
+          workflow_run: {
+            id: runId,
+            head_sha: sourceCommit,
+            head_branch: TRUSTED_CLAIMS_PRODUCER_BRANCH,
+            workflow_id: FIXTURE_WORKFLOW_ID,
+          },
+        }]
+      : []),
+  ];
   const run = {
     id: runId,
     name: TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
@@ -212,18 +248,6 @@ export function verifierFixtureMock(
     path: TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
     state: "active",
   };
-  const artifact = {
-    id: artifactId,
-    name: CLAIMS_PRODUCER_ARTIFACT_NAME,
-    expired: false,
-    size_in_bytes: zip.length,
-    workflow_run: {
-      id: runId,
-      head_sha: sourceCommit,
-      head_branch: TRUSTED_CLAIMS_PRODUCER_BRANCH,
-      workflow_id: FIXTURE_WORKFLOW_ID,
-    },
-  };
   const fetchImpl = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const path = url.replace(/^https:\/\/[^/]+/, "");
@@ -234,10 +258,13 @@ export function verifierFixtureMock(
       return new Response(JSON.stringify(run), { status: 200 });
     }
     if (path === `/repos/${TRUSTED_CLAIMS_PRODUCER_REPO}/actions/runs/${runId}/artifacts?per_page=100`) {
-      return new Response(JSON.stringify({ total_count: 1, artifacts: [artifact] }), { status: 200 });
+      return new Response(JSON.stringify({ total_count: artifacts.length, artifacts }), { status: 200 });
     }
     if (path === `/repos/${TRUSTED_CLAIMS_PRODUCER_REPO}/actions/runs/${runId}/artifacts/${artifactId}/zip`) {
       return new Response(Buffer.from(zip), { status: 200 });
+    }
+    if (ledgerZip !== null && path === `/repos/${TRUSTED_CLAIMS_PRODUCER_REPO}/actions/runs/${runId}/artifacts/${ledgerArtifactId}/zip`) {
+      return new Response(Buffer.from(ledgerZip), { status: 200 });
     }
     return new Response(null, { status: 404 });
   }) as unknown as typeof fetch;
@@ -261,7 +288,7 @@ export function verifierFixtureMock(
 export async function verifiedHandoffFixture(
   bytes: Uint8Array,
   sourceCommit: string,
-  opts?: { runId?: number; artifactId?: number },
+  opts?: { runId?: number; artifactId?: number; sinkLedgerBytes?: Uint8Array },
 ): Promise<ClaimsProducerHandoffResult> {
   const { fetchImpl, expectations } = verifierFixtureMock(bytes, sourceCommit, opts);
   return withOfflineGithubFetch(fetchImpl, () => fetchVerifiedClaimsArtifact({ token: "t".repeat(12), expectations }));
@@ -276,7 +303,7 @@ export async function verifiedHandoffFixture(
 export async function verifierFixtureEnv(
   bytes: Uint8Array,
   sourceCommit: string,
-  opts?: { runId?: number; artifactId?: number },
+  opts?: { runId?: number; artifactId?: number; sinkLedgerBytes?: Uint8Array },
 ): Promise<{
   handoff: ClaimsProducerHandoffResult;
   fetchImpl: typeof fetch;
@@ -305,15 +332,16 @@ export function validFixtureArtifactBytes(): Uint8Array {
 export async function verifiedHandoffForPublicationInput(
   bytes: Uint8Array,
   sourceCommit: string,
+  opts?: { sinkLedgerBytes?: Uint8Array },
 ): Promise<ClaimsProducerHandoffResult> {
   try {
-    return await verifiedHandoffFixture(bytes, sourceCommit);
+    return await verifiedHandoffFixture(bytes, sourceCommit, opts);
   } catch (e) {
     if (!(e instanceof ClaimsProducerHandoffError) && !(e instanceof ClaimsArtifactError)) throw e;
     // Invalid claims artifact: the verifier refuses to issue a handoff for
     // it (fail closed). Bind the publication input to an authentic handoff
     // for canonical valid bytes instead — the artifact gate inside the
     // sequence remains the first failure for these inputs.
-    return verifiedHandoffFixture(canonicalValidArtifactBytes(), sourceCommit);
+    return verifiedHandoffFixture(canonicalValidArtifactBytes(), sourceCommit, opts);
   }
 }

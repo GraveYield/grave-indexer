@@ -256,6 +256,8 @@ describe("R1-02 B: forged, cloned, and deserialized handoffs are refused with ZE
       artifactName: authentic.artifactName,
       artifactZipByteLength: authentic.artifactZipByteLength,
       artifactSha256Hex: authentic.artifactSha256Hex,
+      sinkLedgerBytes: authentic.sinkLedgerBytes === null ? null : Uint8Array.from(authentic.sinkLedgerBytes),
+      sinkLedgerSha256Hex: authentic.sinkLedgerSha256Hex,
       trustedProducer: { ...authentic.trustedProducer },
     };
 
