@@ -450,7 +450,8 @@ interface ActionsArtifact {
 // ── P125-01 (R1-02): verifier-issued handoff identity ─────────────────────────
 
 /**
- * P125-01 (R1-02 closure): the TRUSTED VERIFICATION FETCH BINDING.
+ * P125-01 (R1-02 closure; R1-03 isolation): the TRUSTED VERIFICATION FETCH
+ * BINDING.
  *
  * Production verification is bound ONCE, at module load, to the runtime's
  * real GitHub-capable fetch implementation. The production verifier
@@ -461,11 +462,23 @@ interface ActionsArtifact {
  * verifier-issued handoff (a `VERIFIER_ISSUED_CLAIMS_HANDOFFS` member) can
  * only be minted against REAL GitHub API responses.
  *
- * Offline tests inject a controlled mock ONLY through the explicitly named
- * test-harness seam (`fetchVerifiedClaimsArtifactViaTestHarness` /
- * `publishVerifiedProducerArtifactViaTestHarness`), whose options are
- * structurally distinct from the production API and which production
- * publication code must never reference.
+ * P125-01 (R1-03) — TEST VERIFICATION vs PRODUCTION AUTHENTICITY: the
+ * former test-harness seam exports
+ * (`fetchVerifiedClaimsArtifactViaTestHarness` /
+ * `publishVerifiedProducerArtifactViaTestHarness`) are GONE from this
+ * module and from the whole production surface. They were the one remaining
+ * route by which a caller-controlled transport could mint a handoff into
+ * THIS production authenticity registry — i.e. fabricated-but-internally-
+ * consistent data could obtain production-grade authentication. The
+ * verification engine is now exposed ONLY in its non-authenticating form
+ * (`verifyClaimsArtifactAgainstControlledTransport`), which performs every
+ * GitHub-authoritative check but NEVER registers its result: registration
+ * into `VERIFIER_ISSUED_CLAIMS_HANDOFFS` happens in exactly two places in
+ * this module — the REAL_GITHUB_FETCH-bound production verifier and the
+ * REAL_GITHUB_FETCH-bound production composition — and nowhere else. The
+ * offline test harness lives in `test/claimsHandoffTestHarness.ts`, outside
+ * the production build (tsconfig `rootDir: src` — production code cannot
+ * import it) and outside every production entry point.
  */
 const REAL_GITHUB_FETCH: typeof fetch = fetch;
 
@@ -546,16 +559,21 @@ export function assertVerifierIssuedClaimsHandoff(handoff: unknown): void {
 }
 
 /**
- * The verification engine shared by the production verifier and the
- * test-harness seam. Performs every GitHub-authoritative check (READ-ONLY,
- * GET requests only, fail-closed, token never logged) against the transport
- * it is given, and — only when every check passes — returns the SEALED
- * (deep-frozen) verifier-issued result (P125-01 R1-02).
+ * The verification engine (P125-01). Performs every GitHub-authoritative
+ * check (READ-ONLY, GET requests only, fail-closed, token never logged)
+ * against the transport it is given, and — only when every check passes —
+ * returns the SEALED (deep-frozen metadata) result.
  *
- * NOT exported: the only sanctioned transports are `REAL_GITHUB_FETCH`
- * (production, via `fetchVerifiedClaimsArtifact`) and the explicitly
- * acknowledged test-harness mock (via
- * `fetchVerifiedClaimsArtifactViaTestHarness`).
+ * P125-01 (R1-03): the engine NEVER registers its result in the
+ * production authenticity registry. It is transport-parameterized, so any
+ * caller-supplied transport — including a fabricated one — must be unable
+ * to mint publication authenticity: registration happens ONLY in the
+ * REAL_GITHUB_FETCH-bound production route below. The engine is reachable
+ * from outside this module ONLY through
+ * `verifyClaimsArtifactAgainstControlledTransport`, whose results are
+ * therefore permanently non-authenticating (adversarially regression-
+ * tested: refused by `assertVerifierIssuedClaimsHandoff()` and by
+ * `runClaimsPublicationSequence()` with zero publication side effects).
  */
 async function verifyClaimsArtifactWith(
   opts: { token: string; expectations: ClaimsProducerExpectations },
@@ -844,10 +862,15 @@ async function verifyClaimsArtifactWith(
   void verified;
   // (verifyClaimsArtifactBytes throws on schema/provenance/pool mismatch.)
 
-  // P125-01 (R1-02): the result is SEALED (deep-frozen metadata) and
-  // registered as verifier-issued BEFORE it is ever exposed to a caller —
-  // the publication callback receives an immutable, authentic identity.
-  return sealVerifiedClaimsHandoff({
+  // P125-01 (R1-02): the result metadata is SEALED (deep-frozen) before it
+  // is ever exposed to a caller — runtime immutability for EVERY result the
+  // engine produces.
+  // P125-01 (R1-03): the engine does NOT register the result in the
+  // production authenticity registry. Registration is the production
+  // route's exclusive act (see `verifyAndRegisterClaimsHandoff` below): a
+  // result minted against any caller-controlled transport stays permanently
+  // non-authenticating no matter how internally consistent it is.
+  const result: ClaimsProducerHandoffResult = {
     bytes: entry.bytes,
     runHeadSha: run.head_sha,
     artifactId,
@@ -865,7 +888,46 @@ async function verifyClaimsArtifactWith(
       runId: e.producerRunId,
       sourceSha: run.head_sha,
     },
-  });
+  };
+  Object.freeze(result.trustedProducer);
+  Object.freeze(result);
+  return result;
+}
+
+/**
+ * P125-01 (R1-03): the verification engine's OFFLINE, NON-AUTHENTICATING
+ * form. Runs the FULL verification pipeline (run identity, workflow
+ * registry, artifact run-binding, zip download, CRC, claims-grade byte
+ * verification) against a CALLER-CONTROLLED transport and returns the
+ * sealed result — but the result is NEVER registered in the production
+ * authenticity registry, because the evidence it was verified against is
+ * caller-controlled and can never stand in for the real GitHub API.
+ *
+ * SECURITY CONTRACT (enforced, not conventional):
+ *   1. Registration into `VERIFIER_ISSUED_CLAIMS_HANDOFFS` happens ONLY in
+ *      the REAL_GITHUB_FETCH-bound production route (see
+ *      `verifyAndRegisterClaimsHandoff`) — never here, no matter what.
+ *   2. A result returned by this function therefore ALWAYS fails
+ *      `assertVerifierIssuedClaimsHandoff()` and is ALWAYS refused by
+ *      `runClaimsPublicationSequence()` — with zero publication side
+ *      effects — even when every field and byte is internally consistent.
+ *   3. The intended caller is the TEST-ONLY harness module
+ *      (`test/claimsHandoffTestHarness.ts`), which lives outside the
+ *      production build (tsconfig `rootDir: src` — production code cannot
+ *      import it) and outside every production entry point. Production
+ *      publication code must never reference this export.
+ */
+export async function verifyClaimsArtifactAgainstControlledTransport(opts: {
+  token: string;
+  expectations: ClaimsProducerExpectations;
+  transport: typeof fetch;
+}): Promise<ClaimsProducerHandoffResult> {
+  if (typeof opts.transport !== "function") {
+    throw new ClaimsProducerHandoffError(
+      "verifyClaimsArtifactAgainstControlledTransport requires a transport function — the controlled-transport verification is an offline tooling capability and never mints publication authenticity (P125-01 R1-03)",
+    );
+  }
+  return verifyClaimsArtifactWith({ token: opts.token, expectations: opts.expectations }, opts.transport);
 }
 
 /**
@@ -888,48 +950,37 @@ export async function fetchVerifiedClaimsArtifact(opts: {
 }): Promise<ClaimsProducerHandoffResult> {
   if ("fetchImpl" in opts) {
     throw new ClaimsProducerHandoffError(
-      "fetchImpl is NOT an accepted option of fetchVerifiedClaimsArtifact: production verification is bound to the REAL GitHub API, and a caller-controlled transport can never mint a verifier-issued handoff — controlled transports exist only behind the explicit test-harness seam for offline tests (P125-01 R1-02 closure)",
+      "fetchImpl is NOT an accepted option of fetchVerifiedClaimsArtifact: production verification is bound to the REAL GitHub API, and a caller-controlled transport can never mint a verifier-issued handoff (P125-01 R1-02 closure + R1-03 isolation)",
     );
   }
-  return verifyClaimsArtifactWith(opts, REAL_GITHUB_FETCH);
+  return verifyAndRegisterClaimsHandoff(opts);
 }
 
 /**
- * TEST-HARNESS SEAM (P125-01 R1-02 closure) — the ONLY route through which
- * a controlled/mock GitHub transport may drive the real verification
- * engine, keeping the full pipeline (run identity, workflow registry,
- * artifact run-binding, zip download, CRC, claims-grade verification)
- * testable offline. The seam's options are STRUCTURALLY DISTINCT from the
- * production API (`testHarness` with an explicit
- * `forTestHarnessUseOnly: true` acknowledgment), and production publication
- * code — the publication CLI, `publishVerifiedProducerArtifact`, and every
- * caller thereof — MUST NOT reference this export.
- *
- * Results minted through the seam are sealed verifier-issued objects of the
- * same shape as production results; that is intentional (offline tests
- * exercise the exact publication boundary). The security property is that
- * the PRODUCTION API cannot mint against fabricated evidence: it accepts
- * no transport and binds `REAL_GITHUB_FETCH` unconditionally.
+ * P125-01 (R1-03): THE ONLY REGISTRATION ROUTE into the production
+ * verifier-issued registry. Private to this module and called from exactly
+ * two places — the production verifier and the production composition —
+ * both of which pass `REAL_GITHUB_FETCH` unconditionally. A handoff becomes
+ * publication-authentic IFF it was verified against the module-load-captured
+ * real GitHub fetch; no other code path, export, or transport can register.
  */
-export async function fetchVerifiedClaimsArtifactViaTestHarness(opts: {
+async function verifyAndRegisterClaimsHandoff(opts: {
   token: string;
   expectations: ClaimsProducerExpectations;
-  testHarness: { fetchImpl: typeof fetch; forTestHarnessUseOnly: true };
 }): Promise<ClaimsProducerHandoffResult> {
-  const seam = opts.testHarness;
-  if (!seam || seam.forTestHarnessUseOnly !== true || typeof seam.fetchImpl !== "function") {
-    throw new ClaimsProducerHandoffError(
-      "the test-harness verification seam requires testHarness: { fetchImpl, forTestHarnessUseOnly: true } — a controlled transport is an explicit, opt-in, test-only capability and is never part of the production verification surface (P125-01 R1-02 closure)",
-    );
-  }
-  return verifyClaimsArtifactWith(opts, seam.fetchImpl);
+  return sealVerifiedClaimsHandoff(await verifyClaimsArtifactWith(opts, REAL_GITHUB_FETCH));
 }
 
 /**
- * The publication composition engine shared by the production composition
- * and the test-harness seam: handoff FIRST, then publish. The publish
- * callback runs ONLY when every handoff check has passed — invalid
+ * The publication composition engine: handoff FIRST, then publish. The
+ * publish callback runs ONLY when every handoff check has passed — invalid
  * artifacts cause ZERO publication side effects.
+ *
+ * P125-01 (R1-03): the composition is bound to the REAL GitHub fetch and
+ * registers the handoff through the production route's exclusive
+ * registration path (verifyAndRegisterClaimsHandoff) — a handoff minted
+ * against any caller-controlled transport can never reach this boundary
+ * as a registry member.
  *
  * P125-01 evidence propagation: the callback receives the TYPED handoff
  * result — the verified bytes AND the GitHub-authoritative trusted-producer
@@ -943,9 +994,8 @@ async function publishVerifiedArtifactWith<T>(
     expectations: ClaimsProducerExpectations;
     publish: (handoff: ClaimsProducerHandoffResult) => Promise<T>;
   },
-  fetchImpl: typeof fetch,
 ): Promise<T> {
-  const handoff = await verifyClaimsArtifactWith(opts, fetchImpl);
+  const handoff = await verifyAndRegisterClaimsHandoff(opts);
   // P125-01 (R1-02): the callback is invoked ONLY with the authentic,
   // sealed, verifier-issued result (defense in depth — the result came
   // straight from the verifier above, and the gate re-asserts the full
@@ -975,34 +1025,15 @@ export async function publishVerifiedProducerArtifact<T>(opts: {
 }): Promise<T> {
   if ("fetchImpl" in opts) {
     throw new ClaimsProducerHandoffError(
-      "fetchImpl is NOT an accepted option of publishVerifiedProducerArtifact: production publication verifies against the REAL GitHub API, and a caller-controlled transport can never mint the verifier-issued handoff this boundary accepts — controlled transports exist only behind the explicit test-harness seam for offline tests (P125-01 R1-02 closure)",
+      "fetchImpl is NOT an accepted option of publishVerifiedProducerArtifact: production publication verifies against the REAL GitHub API, and a caller-controlled transport can never mint the verifier-issued handoff this boundary accepts (P125-01 R1-02 closure + R1-03 isolation)",
     );
   }
-  return publishVerifiedArtifactWith(opts, REAL_GITHUB_FETCH);
+  return publishVerifiedArtifactWith(opts);
 }
 
-/**
- * TEST-HARNESS SEAM (P125-01 R1-02 closure) — the composition counterpart
- * of `fetchVerifiedClaimsArtifactViaTestHarness`: identical composition
- * logic (verify → assert verifier-issued authenticity → publish), driven
- * by a controlled/mock GitHub transport, so offline tests exercise the
- * EXACT production publication boundary. Options are STRUCTURALLY DISTINCT
- * from the production API (`testHarness` with an explicit
- * `forTestHarnessUseOnly: true` acknowledgment), and production
- * publication code — the publication CLI and every production caller —
- * MUST NOT reference this export.
- */
-export async function publishVerifiedProducerArtifactViaTestHarness<T>(opts: {
-  token: string;
-  expectations: ClaimsProducerExpectations;
-  publish: (handoff: ClaimsProducerHandoffResult) => Promise<T>;
-  testHarness: { fetchImpl: typeof fetch; forTestHarnessUseOnly: true };
-}): Promise<T> {
-  const seam = opts.testHarness;
-  if (!seam || seam.forTestHarnessUseOnly !== true || typeof seam.fetchImpl !== "function") {
-    throw new ClaimsProducerHandoffError(
-      "the test-harness publication seam requires testHarness: { fetchImpl, forTestHarnessUseOnly: true } — a controlled transport is an explicit, opt-in, test-only capability and is never part of the production publication surface (P125-01 R1-02 closure)",
-    );
-  }
-  return publishVerifiedArtifactWith(opts, seam.fetchImpl);
-}
+// P125-01 (R1-03): the former composition-side test-harness seam export
+// `publishVerifiedProducerArtifactViaTestHarness` has been REMOVED from the
+// production surface. Offline composition tests drive the REAL production
+// composition (`publishVerifiedProducerArtifact`) inside a process whose
+// module-load-captured GitHub fetch is the offline test dispatcher — see
+// test/installOfflineGithubFetch.ts and test/claimsHandoffTestHarness.ts.

@@ -7,30 +7,55 @@
 // only the exact sealed object returned by the verifier may enter the
 // publication path. Publication tests must therefore obtain their
 // `verifiedHandoff` from the REAL verification engine, exactly as
-// production does — driven through the explicit `ViaTestHarness` seam
-// (P125-01 R1-02 closure), the ONLY route for a controlled GitHub
-// transport; the production API binds the real GitHub-backed fetch and
-// accepts no transport option. This module runs the real handoff pipeline
-// (run identity, workflow registry, artifact run-binding, zip download,
-// CRC, claims-grade byte verification) against a minimal controlled mock
-// of the GitHub Actions API — NO network, NO dispatch, NO publication
-// side effect.
-//
-// `verifiedHandoffFixture()` returns a sealed (deep-frozen) handoff bound
-// to the given artifact bytes + source commit. For fixtures whose bytes are
-// deliberately INVALID claims artifacts (tests that exercise the
-// publication sequence's artifact-rejection gates), the verifier cannot
-// issue a handoff for those bytes — `verifiedHandoffForPublicationInput()`
-// falls back to an authentic handoff bound to a canonical VALID artifact
-// instead, so the sequence reaches its real artifact gate (validate-artifact)
-// and fails there, exactly as before, while the authenticity gate stays
-// intact.
+// production does. P125-01 (R1-03): the former in-production
+// `ViaTestHarness` seam is GONE (a harness-minted handoff is no longer
+// production-authentic), so this fixture mints through the REAL PRODUCTION
+// verifier with the controlled Actions-API mock installed as THIS test
+// process's GitHub transport (test/installOfflineGithubFetch.ts — the file
+// under test must import it FIRST). The handoff is therefore genuinely
+// production-registered (verifier-issued), and the publication sequence's
+// runtime authenticity gate accepts it exactly as it accepts a handoff
+// minted against the real GitHub API in production. This module runs the
+// real handoff pipeline (run identity, workflow registry, artifact
+// run-binding, zip download, CRC, claims-grade byte verification) against a
+// minimal controlled mock of the GitHub Actions API — NO network, NO
+// dispatch, NO publication side effect.
 
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 
 import { PublicKey } from "@solana/web3.js";
 import { SnapshotMerkleTree } from "@graveyield/sdk";
+
+// P125-01 (R1-03): the offline GitHub dispatcher state is accessed via the
+// global installed by test/installOfflineGithubFetch.ts — WITHOUT importing
+// that module — so files that use ONLY the mock/bytes helpers here (e.g.
+// test/claimsHandoffTrustedBoundary.test.ts, the adversarial battery) do NOT
+// transitively patch their process's globalThis.fetch.
+type OfflineGithubFetchState = { current: typeof fetch | null };
+function offlineGithubState(): OfflineGithubFetchState {
+  const state = (globalThis as unknown as Record<string, unknown>)["__GRAVE_INDEXER_OFFLINE_GITHUB_FETCH_STATE__"] as
+    | OfflineGithubFetchState
+    | undefined;
+  if (!state) {
+    throw new Error(
+      "verifiedHandoffFixture requires test/installOfflineGithubFetch.ts to be imported as the FIRST import of the test file (it installs the offline GitHub dispatcher the production verifier binds at module load)",
+    );
+  }
+  return state;
+}
+
+/** Run `fn` with `impl` installed as THIS process's GitHub transport. */
+async function withOfflineGithubFetch<T>(impl: typeof fetch, fn: () => Promise<T>): Promise<T> {
+  const state = offlineGithubState();
+  const previous = state.current;
+  state.current = impl;
+  try {
+    return await fn();
+  } finally {
+    state.current = previous;
+  }
+}
 
 import {
   CLAIMS_PRODUCER_ARTIFACT_NAME,
@@ -41,7 +66,6 @@ import {
   TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
   TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
   fetchVerifiedClaimsArtifact,
-  fetchVerifiedClaimsArtifactViaTestHarness,
   type ClaimsProducerExpectations,
   type ClaimsProducerHandoffResult,
 } from "../src/claimsProducerHandoff.js";
@@ -228,21 +252,26 @@ export function verifierFixtureMock(
   return { fetchImpl, zip, expectations };
 }
 
-/** The sealed, verifier-issued handoff for `bytes` bound to `sourceCommit`. */
+/**
+ * The PRODUCTION-registered (verifier-issued) handoff for `bytes` bound to
+ * `sourceCommit`: the controlled Actions-API mock is installed as this test
+ * process's GitHub transport and the REAL production verifier performs the
+ * full pipeline and registers the result (P125-01 R1-03).
+ */
 export async function verifiedHandoffFixture(
   bytes: Uint8Array,
   sourceCommit: string,
   opts?: { runId?: number; artifactId?: number },
 ): Promise<ClaimsProducerHandoffResult> {
   const { fetchImpl, expectations } = verifierFixtureMock(bytes, sourceCommit, opts);
-  return fetchVerifiedClaimsArtifactViaTestHarness({ token: "t".repeat(12), expectations, testHarness: { fetchImpl, forTestHarnessUseOnly: true } });
+  return withOfflineGithubFetch(fetchImpl, () => fetchVerifiedClaimsArtifact({ token: "t".repeat(12), expectations }));
 }
 
 /**
- * A full verifier-fixture environment: the sealed handoff PLUS the matching
- * mock fetch/expectations, so composition-level tests (R1-02) can drive the
- * REAL `publishVerifiedProducerArtifact()` end-to-end against the same
- * controlled Actions API.
+ * A full verifier-fixture environment: the PRODUCTION-registered handoff
+ * PLUS the matching mock fetch/expectations, so composition-level tests can
+ * drive the REAL `publishVerifiedProducerArtifact()` end-to-end against the
+ * same controlled Actions API (wrapping the call in `withOfflineGithubFetch`).
  */
 export async function verifierFixtureEnv(
   bytes: Uint8Array,
@@ -255,7 +284,9 @@ export async function verifierFixtureEnv(
   zipByteLength: number;
 }> {
   const { fetchImpl, zip, expectations } = verifierFixtureMock(bytes, sourceCommit, opts);
-  const handoff = await fetchVerifiedClaimsArtifactViaTestHarness({ token: "t".repeat(12), expectations, testHarness: { fetchImpl, forTestHarnessUseOnly: true } });
+  const handoff = await withOfflineGithubFetch(fetchImpl, () =>
+    fetchVerifiedClaimsArtifact({ token: "t".repeat(12), expectations }),
+  );
   return { handoff, fetchImpl, expectations, zipByteLength: zip.length };
 }
 

@@ -31,6 +31,13 @@ import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 
+// P125-01 (R1-03): MUST be the FIRST import of this file — it installs the
+// offline GitHub dispatcher as this process's globalThis.fetch BEFORE the
+// production handoff module is evaluated, so the module-load
+// REAL_GITHUB_FETCH capture observes the dispatcher and the production
+// verifier/composition can be exercised offline with every check enforced.
+import { withOfflineGithubFetch } from "./installOfflineGithubFetch.js";
+
 import { PublicKey } from "@solana/web3.js";
 import { SnapshotMerkleTree } from "@graveyield/sdk";
 import { UNCX_RAYDIUM_AMM_V4_LOCKER_PROGRAM_ID } from "../src/claimsArtifact.js";
@@ -42,15 +49,14 @@ import {
   TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
   TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
   fetchVerifiedClaimsArtifact,
-  fetchVerifiedClaimsArtifactViaTestHarness,
   parseProducerRunId,
   parseWorkflowRunPath,
   publishVerifiedProducerArtifact,
-  publishVerifiedProducerArtifactViaTestHarness,
   readZipEntry,
   type ClaimsProducerExpectations,
   type ClaimsProducerHandoffResult,
 } from "../src/claimsProducerHandoff.js";
+import { fetchVerifiedClaimsArtifactViaTestHarness } from "./claimsHandoffTestHarness.js";
 import {
   claimsTrustedProducerEvidenceFromHandoff,
   parseClaimsPointer,
@@ -877,17 +883,20 @@ describe("I-06: publish composition — invalid cases cause ZERO publication sid
     const zip = buildZip([{ name: CLAIMS_PRODUCER_ARTIFACT_NAME, data: Buffer.from(validArtifactText(), "utf8") }]);
 
     // Happy path: the publisher receives the TYPED handoff result (bytes + evidence).
+    // P125-01 (R1-03): the REAL production composition is driven with the
+    // controlled mock installed as this process's GitHub transport.
     const good = mockGithub({ zip });
-    const out = await publishVerifiedProducerArtifactViaTestHarness({
-      ...handoffArgs(),
-      testHarness: { fetchImpl: good.fetchImpl, forTestHarnessUseOnly: true },
-      publish: async (handoff) => {
-        publishCalls += 1;
-        assert.equal(handoff.artifactId, 9001);
-        assert.equal(handoff.trustedProducer.runId, RUN_ID);
-        return Buffer.from(handoff.bytes).toString("utf8").length;
-      },
-    });
+    const out = await withOfflineGithubFetch(good.fetchImpl, () =>
+      publishVerifiedProducerArtifact({
+        ...handoffArgs(),
+        publish: async (handoff) => {
+          publishCalls += 1;
+          assert.equal(handoff.artifactId, 9001);
+          assert.equal(handoff.trustedProducer.runId, RUN_ID);
+          return Buffer.from(handoff.bytes).toString("utf8").length;
+        },
+      }),
+    );
     assert.equal(publishCalls, 1);
     assert.ok(out > 0);
 
@@ -920,15 +929,16 @@ describe("I-06: publish composition — invalid cases cause ZERO publication sid
     for (const c of cases) {
       publishCalls = 0;
       await assert.rejects(
-        publishVerifiedProducerArtifactViaTestHarness({
-          token: "t".repeat(12),
-          expectations: c.expectations ?? expectations(),
-          testHarness: { fetchImpl: c.mock.fetchImpl, forTestHarnessUseOnly: true },
-          publish: async () => {
-            publishCalls += 1;
-            return true;
-          },
-        }),
+        withOfflineGithubFetch(c.mock.fetchImpl, () =>
+          publishVerifiedProducerArtifact({
+            token: "t".repeat(12),
+            expectations: c.expectations ?? expectations(),
+            publish: async () => {
+              publishCalls += 1;
+              return true;
+            },
+          }),
+        ),
         Error,
         `case must fail closed: ${c.label}`,
       );
@@ -976,14 +986,15 @@ describe("P125-01: evidence propagation through the publication composition", ()
     const { fetchImpl } = mockGithub({ zip });
     const receivedBox: { handoff: ClaimsProducerHandoffResult | null } = { handoff: null };
     const store = new InMemoryClaimsReleaseStore();
-    const result = await publishVerifiedProducerArtifactViaTestHarness({
-      ...handoffArgs(),
-      testHarness: { fetchImpl: fetchImpl, forTestHarnessUseOnly: true },
-      publish: async (handoff) => {
-        receivedBox.handoff = handoff;
-        return composeCliStyle(handoff, store);
-      },
-    });
+    const result = await withOfflineGithubFetch(fetchImpl, () =>
+      publishVerifiedProducerArtifact({
+        ...handoffArgs(),
+        publish: async (handoff) => {
+          receivedBox.handoff = handoff;
+          return composeCliStyle(handoff, store);
+        },
+      }),
+    );
     // The callback received the FULL typed result (bytes + evidence + metadata).
     const received = receivedBox.handoff;
     assert.ok(received !== null, "the publish callback must receive the typed handoff result");
@@ -1023,17 +1034,18 @@ describe("P125-01: evidence propagation through the publication composition", ()
     const { fetchImpl } = mockGithub({ zip });
     const store = new InMemoryClaimsReleaseStore();
     await assert.rejects(
-      publishVerifiedProducerArtifactViaTestHarness({
-        ...handoffArgs(),
-        testHarness: { fetchImpl: fetchImpl, forTestHarnessUseOnly: true },
-        publish: async (handoff) => {
-          const evidence = claimsTrustedProducerEvidenceFromHandoff(handoff);
-          // The caller (or an env-declared value) tries to substitute its
-          // own producer identity — the publication must refuse.
-          const forged = { ...evidence, producerRepo: "attacker/other-repo" };
-          return composeCliStyle(handoff, store, forged);
-        },
-      }),
+      withOfflineGithubFetch(fetchImpl, () =>
+        publishVerifiedProducerArtifact({
+          ...handoffArgs(),
+          publish: async (handoff) => {
+            const evidence = claimsTrustedProducerEvidenceFromHandoff(handoff);
+            // The caller (or an env-declared value) tries to substitute its
+            // own producer identity — the publication must refuse.
+            const forged = { ...evidence, producerRepo: "attacker/other-repo" };
+            return composeCliStyle(handoff, store, forged);
+          },
+        }),
+      ),
       (e: Error) => e.message.includes("producerRepo") && e.message.includes("P125-01"),
     );
     assert.deepEqual(await store.listTags(), [], "ZERO publication side effects (no draft/release)");
@@ -1045,15 +1057,16 @@ describe("P125-01: evidence propagation through the publication composition", ()
     const { fetchImpl } = mockGithub({ zip });
     const store = new InMemoryClaimsReleaseStore();
     await assert.rejects(
-      publishVerifiedProducerArtifactViaTestHarness({
-        ...handoffArgs(),
-        testHarness: { fetchImpl: fetchImpl, forTestHarnessUseOnly: true },
-        publish: async (handoff) => {
-          const evidence = claimsTrustedProducerEvidenceFromHandoff(handoff);
-          const forged = { ...evidence, artifactSha256: "e".repeat(64) };
-          return composeCliStyle(handoff, store, forged);
-        },
-      }),
+      withOfflineGithubFetch(fetchImpl, () =>
+        publishVerifiedProducerArtifact({
+          ...handoffArgs(),
+          publish: async (handoff) => {
+            const evidence = claimsTrustedProducerEvidenceFromHandoff(handoff);
+            const forged = { ...evidence, artifactSha256: "e".repeat(64) };
+            return composeCliStyle(handoff, store, forged);
+          },
+        }),
+      ),
       (e: Error) => e.message.includes("ARTIFACT/EVIDENCE MISMATCH") && e.message.includes("P125-01"),
     );
     assert.deepEqual(await store.listTags(), []);
@@ -1079,15 +1092,16 @@ describe("P125-01: evidence propagation through the publication composition", ()
       const { fetchImpl } = mockGithub({ zip });
       const store = new InMemoryClaimsReleaseStore();
       await assert.rejects(
-        publishVerifiedProducerArtifactViaTestHarness({
-          ...handoffArgs(),
-          testHarness: { fetchImpl: fetchImpl, forTestHarnessUseOnly: true },
-          publish: async (handoff) => {
-            const evidence = claimsTrustedProducerEvidenceFromHandoff(handoff);
-            const forged = { ...evidence, ...c.patch } as ReturnType<typeof claimsTrustedProducerEvidenceFromHandoff>;
-            return composeCliStyle(handoff, store, forged);
-          },
-        }),
+        withOfflineGithubFetch(fetchImpl, () =>
+          publishVerifiedProducerArtifact({
+            ...handoffArgs(),
+            publish: async (handoff) => {
+              const evidence = claimsTrustedProducerEvidenceFromHandoff(handoff);
+              const forged = { ...evidence, ...c.patch } as ReturnType<typeof claimsTrustedProducerEvidenceFromHandoff>;
+              return composeCliStyle(handoff, store, forged);
+            },
+          }),
+        ),
         (e: Error) =>
           e.message.includes("P125-01") &&
           (c.label === "unexpected extra field"

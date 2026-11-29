@@ -328,13 +328,43 @@ verifier therefore has a TRUSTED VERIFICATION BOUNDARY (R1-02 closure):
   refused before any check, network call, registration, or
   publish-callback invocation. A later monkey-patch of `globalThis.fetch`
   cannot redirect them.
-* Controlled/mock GitHub transports exist ONLY behind the explicitly
-  named test-harness seam (`fetchVerifiedClaimsArtifactViaTestHarness` /
-  `publishVerifiedProducerArtifactViaTestHarness`, options
-  `testHarness: { fetchImpl, forTestHarnessUseOnly: true }`), which keeps
-  the full pipeline testable offline. Production publication code (the
-  publication CLI and every caller of the production composition) MUST
-  NOT reference the seam.
+
+#### Test verification vs. production authenticity (P125-01 R1-03)
+
+The R1-02 closure kept the offline seam INSIDE the production module, so
+its results were registered in the SAME module-private production
+authenticity registry the publication gate consults — fabricated but
+internally consistent test data could therefore obtain production-grade
+authentication. R1-03 closes that channel structurally AND at runtime:
+
+* The production module exports NO test-harness function. The seam exports
+  (`…ViaTestHarness`) were removed; the production source tree contains no
+  reference to the harness capability at all (regression-tested by
+  scanning `src/` with comments stripped).
+* The offline harness lives in `test/claimsHandoffTestHarness.ts`, outside
+  the production build (the build compiles `src/**/*` with `rootDir: src`,
+  so production code cannot import it) and outside every production entry
+  point. It drives `verifyClaimsArtifactAgainstControlledTransport()` —
+  the verification engine's NON-AUTHENTICATING form.
+* Registration into the production authenticity registry is the production
+  route's EXCLUSIVE act: it happens only inside the REAL_GITHUB_FETCH-bound
+  verifier and composition. A harness-minted handoff is therefore refused
+  by `assertVerifierIssuedClaimsHandoff()` and by
+  `runClaimsPublicationSequence()` — with ZERO publication side effects —
+  no matter how internally consistent its evidence is. This is ENFORCED,
+  not conventional: there is no export, flag, or marker that can register
+  a handoff outside the production route, and the boundary is adversarially
+  regression-tested (test/claimsHandoffTrustedBoundary.test.ts, "R1-03"
+  batteries).
+* Offline tests that need a PRODUCTION-ISSUED (registry-registered) handoff
+  (positive-path publication coverage) install the controlled mock as the
+  test process's GitHub transport via `test/installOfflineGithubFetch.ts`
+  (imported FIRST, before the production module is evaluated) and mint
+  through the REAL production verifier — every production check stays
+  enforced; the per-test mock simply plays GitHub in that process. Each
+  test file runs in its own process (`node --test`), so files that do not
+  install the dispatcher (the adversarial battery) keep the runtime's real
+  fetch as the captured trust anchor.
 
 #### What code enforces vs. what GitHub repository controls must enforce
 

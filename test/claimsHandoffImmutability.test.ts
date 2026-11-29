@@ -35,12 +35,18 @@ import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 
+// P125-01 (R1-03): MUST be the FIRST import of this file — it installs the
+// offline GitHub dispatcher as this process's globalThis.fetch BEFORE the
+// production handoff module is evaluated, so the module-load
+// REAL_GITHUB_FETCH capture observes the dispatcher and the REAL production
+// verifier/composition are exercised offline with every check enforced.
+import { withOfflineGithubFetch } from "./installOfflineGithubFetch.js";
+
 import {
   CLAIMS_PRODUCER_ARTIFACT_NAME,
   ClaimsProducerHandoffError,
   assertVerifierIssuedClaimsHandoff,
   publishVerifiedProducerArtifact,
-  publishVerifiedProducerArtifactViaTestHarness,
   type ClaimsProducerHandoffResult,
 } from "../src/claimsProducerHandoff.js";
 import {
@@ -141,11 +147,11 @@ describe("R1-02 A: publish-callback mutation attempts cannot alter publication i
       const pristineEvidence = claimsTrustedProducerEvidenceFromHandoff(env.handoff);
       const { store, tracked, writes } = trackedPublicationStore();
 
-      const result = await publishVerifiedProducerArtifactViaTestHarness({
-        token: "t".repeat(12),
-        expectations: env.expectations,
-        testHarness: { fetchImpl: env.fetchImpl, forTestHarnessUseOnly: true },
-        publish: async (handoff) => {
+      const result = await withOfflineGithubFetch(env.fetchImpl, () =>
+        publishVerifiedProducerArtifact({
+          token: "t".repeat(12),
+          expectations: env.expectations,
+          publish: async (handoff) => {
           // The callback tries to mutate — exactly the R1-02 bypass.
           let mutationOutcome: "silent" | "threw" = "silent";
           try {
@@ -165,7 +171,8 @@ describe("R1-02 A: publish-callback mutation attempts cannot alter publication i
           // UNCHANGED verifier-issued identity.
           return runClaimsPublicationSequence({ store: tracked, input: cliCompositionInput(handoff) });
         },
-      });
+        }),
+      );
       assert.ok(result.activatedTag);
 
       // The PERSISTED provenance equals the ORIGINAL verified identity —
@@ -184,21 +191,22 @@ describe("R1-02 A: publish-callback mutation attempts cannot alter publication i
     const { store, tracked, writes } = trackedPublicationStore();
 
     await assert.rejects(
-      publishVerifiedProducerArtifactViaTestHarness({
-        token: "t".repeat(12),
-        expectations: env.expectations,
-        testHarness: { fetchImpl: env.fetchImpl, forTestHarnessUseOnly: true },
-        publish: async (handoff) => {
-          // The bytes are a typed-array VIEW — not frozen (Object.freeze on a
-          // non-empty typed array throws) — so the alias mutation succeeds
-          // silently here. The publication boundary must still refuse: the
-          // exposed bytes no longer hash to the FROZEN verification-time digest.
-          const alias = handoff.bytes;
-          alias[0] = (alias[0] ?? 0) ^ 0xff;
-          alias[alias.length - 1] = (alias[alias.length - 1] ?? 0) ^ 0x5a;
-          return runClaimsPublicationSequence({ store: tracked, input: cliCompositionInput(handoff) });
-        },
-      }),
+      withOfflineGithubFetch(env.fetchImpl, () =>
+        publishVerifiedProducerArtifact({
+          token: "t".repeat(12),
+          expectations: env.expectations,
+          publish: async (handoff) => {
+            // The bytes are a typed-array VIEW — not frozen (Object.freeze on a
+            // non-empty typed array throws) — so the alias mutation succeeds
+            // silently here. The publication boundary must still refuse: the
+            // exposed bytes no longer hash to the FROZEN verification-time digest.
+            const alias = handoff.bytes;
+            alias[0] = (alias[0] ?? 0) ^ 0xff;
+            alias[alias.length - 1] = (alias[alias.length - 1] ?? 0) ^ 0x5a;
+            return runClaimsPublicationSequence({ store: tracked, input: cliCompositionInput(handoff) });
+          },
+        }),
+      ),
       (e: Error) =>
         (e instanceof ClaimsProducerHandoffError || e instanceof ClaimsPublicationError) &&
         e.message.includes("P125-01 R1-02") &&
@@ -397,12 +405,13 @@ describe("R1-02 E: an authentic unmodified handoff publishes; all 14 persisted f
     assert.deepEqual(Object.keys(expected).sort(), [...expectedKeys].sort(), "the evidence must carry exactly the 14 persisted provenance fields");
 
     const store = new InMemoryClaimsReleaseStore();
-    const result = await publishVerifiedProducerArtifactViaTestHarness({
-      token: "t".repeat(12),
-      expectations: env.expectations,
-      testHarness: { fetchImpl: env.fetchImpl, forTestHarnessUseOnly: true },
-      publish: (handoff) => runClaimsPublicationSequence({ store, input: cliCompositionInput(handoff) }),
-    });
+    const result = await withOfflineGithubFetch(env.fetchImpl, () =>
+      publishVerifiedProducerArtifact({
+        token: "t".repeat(12),
+        expectations: env.expectations,
+        publish: (handoff) => runClaimsPublicationSequence({ store, input: cliCompositionInput(handoff) }),
+      }),
+    );
 
     // Every one of the 14 persisted provenance fields exactly matches the
     // ORIGINAL GitHub-verified handoff (asserted field-by-field).

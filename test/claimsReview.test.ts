@@ -8,6 +8,14 @@
 //   * the GitHub adapter (claimsGitHubStore) against a controlled mock
 //     GitHub — bounded responses, status/shape validation, NO network.
 
+// P125-01 (R1-03): MUST be the FIRST import of this file — it installs the
+// offline GitHub dispatcher as this process's globalThis.fetch BEFORE the
+// production handoff module is evaluated, so the module-load
+// REAL_GITHUB_FETCH capture observes the dispatcher and the publication
+// sequence's runtime authenticity gate accepts production-registered
+// offline-minted handoffs (see test/verifiedHandoffFixture.ts).
+import "./installOfflineGithubFetch.js";
+
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";

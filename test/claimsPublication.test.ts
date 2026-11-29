@@ -21,6 +21,14 @@
 // These are fixture tests against the in-memory store; the real GitHub
 // API surface each store method mirrors is documented on the interface.
 
+// P125-01 (R1-03): MUST be the FIRST import of this file — it installs the
+// offline GitHub dispatcher as this process's globalThis.fetch BEFORE the
+// production handoff module is evaluated, so the module-load
+// REAL_GITHUB_FETCH capture observes the dispatcher and the publication
+// sequence's runtime authenticity gate accepts production-registered
+// offline-minted handoffs (see test/verifiedHandoffFixture.ts).
+import "./installOfflineGithubFetch.js";
+
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
