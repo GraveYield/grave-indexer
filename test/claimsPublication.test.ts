@@ -67,6 +67,7 @@ import {
 } from "../src/claimsPublication.js";
 import {
   CLAIMS_PRODUCER_ARTIFACT_NAME,
+  PINNED_CLAIMS_PRODUCER_IDENTITY,
   TRUSTED_CLAIMS_PRODUCER_REPO,
   TRUSTED_CLAIMS_PRODUCER_BRANCH,
   TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
@@ -833,6 +834,129 @@ describe("P125-01: trusted-producer evidence persists through the publication", 
     );
     assert.deepEqual(await store.listTags(), []);
     assert.equal(await store.stableRefSha(), null);
+  });
+});
+
+// ── P125-01 (R1-04): pinned producer identity at the publication boundary ────
+
+describe("P125-01 (R1-04): pinned producer identity at the publication boundary", () => {
+  /**
+   * A recording proxy that captures EVERY store method invocation — reads
+   * and writes alike. The zero-side-effect proof for the identity gate: a
+   * refused publication must not touch the store AT ALL, not even for a
+   * read-only lookup (stronger than asserting only "no tags / ref null",
+   * because it also proves the sequence never even STARTED interacting
+   * with the store).
+   */
+  function recordingStore(): { store: InMemoryClaimsReleaseStore; calls: string[] } {
+    const calls: string[] = [];
+    const inner = new InMemoryClaimsReleaseStore();
+    const store = new Proxy(inner, {
+      get(target, prop, receiver) {
+        const value = Reflect.get(target, prop, receiver);
+        if (typeof value === "function") {
+          return (...args: unknown[]) => {
+            calls.push(String(prop));
+            return value.apply(target, args as never[]);
+          };
+        }
+        return value;
+      },
+    }) as InMemoryClaimsReleaseStore;
+    return { store, calls };
+  }
+
+  test("a genuine verifier-issued handoff with a mismatched producer identity is refused with ZERO store interactions", async () => {
+    // The handoff, evidence, artifact bytes, and source commit are all the
+    // REAL, internally consistent fixture values — ONLY input.producer
+    // names a different producer. Exactly the finding's attack: a genuine
+    // verifier-issued handoff plus a foreign identity in the publication
+    // input. The sequence must refuse it BEFORE any store interaction.
+    const f = buildFixture();
+    for (const bogus of [
+      "attacker-cli",
+      "grave-snapshotter-cli ", // trailing whitespace
+      " grave-snapshotter-cli", // leading whitespace
+      "grave-snapshotter-CLI", // case variation
+      "grave-snapshotter-cli\u0000", // NUL suffix
+      "", // empty
+    ]) {
+      const { store, calls } = recordingStore();
+      await assert.rejects(
+        runClaimsPublicationSequence({
+          store,
+          input: await publicationInput(f, { producer: { identity: bogus, version: "protocol-main-9bb2208" } }),
+        }),
+        (e: ClaimsPublicationError) =>
+          e.message.includes("does not match the pinned producer identity") && e.message.includes("P125-01"),
+        `identity ${JSON.stringify(bogus)} must be refused`,
+      );
+      assert.deepEqual(calls, [], `ZERO store interactions (no reads, no writes) for identity ${JSON.stringify(bogus)}`);
+      assert.deepEqual(await store.listTags(), [], `no draft or release may exist for identity ${JSON.stringify(bogus)}`);
+      assert.equal(await store.stableRefSha(), null, `the stable pointer must be untouched for identity ${JSON.stringify(bogus)}`);
+    }
+  });
+
+  test("non-object producer metadata (null / string / array / number) is refused with ZERO store interactions", async () => {
+    const f = buildFixture();
+    for (const bogus of [null, "grave-snapshotter-cli", [], 42, undefined] as unknown as ClaimsPublicationInput["producer"][]) {
+      const { store, calls } = recordingStore();
+      await assert.rejects(
+        runClaimsPublicationSequence({ store, input: { ...(await publicationInput(f)), producer: bogus } }),
+        (e: ClaimsPublicationError) => e.message.includes("malformed producer metadata"),
+        `producer ${JSON.stringify(bogus)} must be refused`,
+      );
+      assert.deepEqual(calls, [], `ZERO store interactions for producer ${JSON.stringify(bogus)}`);
+      assert.deepEqual(await store.listTags(), []);
+      assert.equal(await store.stableRefSha(), null);
+    }
+  });
+
+  test("a malformed producer version is refused with ZERO store interactions", async () => {
+    const f = buildFixture();
+    const { store, calls } = recordingStore();
+    await assert.rejects(
+      runClaimsPublicationSequence({
+        store,
+        input: await publicationInput(f, { producer: { identity: PINNED_CLAIMS_PRODUCER_IDENTITY, version: "" } }),
+      }),
+      (e: ClaimsPublicationError) => e.message.includes("malformed producer metadata"),
+    );
+    assert.deepEqual(calls, [], "ZERO store interactions for a malformed producer version");
+    assert.deepEqual(await store.listTags(), []);
+    assert.equal(await store.stableRefSha(), null);
+  });
+
+  test("the pinned producer identity still permits the valid publication path", async () => {
+    // Lock-step: the pin the sequence enforces IS the project's pinned
+    // producer identity ("grave-snapshotter-cli"), not a new constant.
+    assert.equal(PINNED_CLAIMS_PRODUCER_IDENTITY, "grave-snapshotter-cli");
+    const f = buildFixture();
+    const store = new InMemoryClaimsReleaseStore();
+    const result = await runClaimsPublicationSequence({
+      store,
+      input: await publicationInput(f, { producer: { identity: PINNED_CLAIMS_PRODUCER_IDENTITY, version: "protocol-main-9bb2208" } }),
+    });
+    assert.deepEqual(result.executed, [
+      "validate-artifact",
+      "compute-digest",
+      "create-draft-release",
+      "upload-draft-assets",
+      "verify-draft-readback",
+      "publish-immutable-release",
+      "verify-versioned-release",
+      "activate-stable-reference",
+      "verify-stable-reference",
+    ]);
+    // The pinned identity is the identity persisted in the stable pointer...
+    const refSha = (await store.stableRefSha())!;
+    const pointer = parseClaimsPointer((await store.fetchTagObject(refSha)).message);
+    assert.equal(pointer.producer.identity, PINNED_CLAIMS_PRODUCER_IDENTITY);
+    // ...and in the immutable publication manifest (under `artifact.producer`).
+    const manifestBytes = await store.fetchAssetByTag(pointer.versionedTag, CLAIMS_MANIFEST_ASSET_NAME);
+    const manifest = JSON.parse(Buffer.from(manifestBytes).toString("utf8")) as { artifact: { producer: { identity: string; version: string } } };
+    assert.equal(manifest.artifact.producer.identity, PINNED_CLAIMS_PRODUCER_IDENTITY);
+    assert.equal(manifest.artifact.producer.version, "protocol-main-9bb2208");
   });
 });
 

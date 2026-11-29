@@ -366,6 +366,38 @@ authentication. R1-03 closes that channel structurally AND at runtime:
   install the dispatcher (the adversarial battery) keep the runtime's real
   fetch as the captured trust anchor.
 
+#### Pinned producer identity at the publication boundary (P125-01 R1-04)
+
+`runClaimsPublicationSequence()` persists the caller-supplied
+`input.producer` record VERBATIM into the immutable manifest and the
+stable pointer. The CLI validated `--producer-identity` against the pin,
+but the exported sequence itself did not — a caller could submit a
+genuine verifier-issued handoff while naming a DIFFERENT producer in the
+publication input, creating contradictory producer provenance in the
+published pointer and manifest. R1-04 closes this inside the sequence
+itself: immediately after the verifier-issued-handoff authenticity gate —
+BEFORE any store interaction (including read-only lookups) and long
+before the first publication write — the sequence refuses, with ZERO side
+effects:
+
+* a producer record whose `identity` does not exactly equal the pinned
+  `PINNED_CLAIMS_PRODUCER_IDENTITY` (`grave-snapshotter-cli`, the SAME
+  code constant the handoff verifier and the CLI enforce — no caller
+  input, environment variable, or configuration can point the check at a
+  different identity);
+* a non-object producer record (including `null`, arrays, and scalars);
+* a producer record with an empty `version` (malformed metadata is
+  refused at the boundary instead of failing later, after a draft was
+  created).
+
+The check is ENFORCED, not conventional: it is unconditional code inside
+the publication sequence, and adversarially regression-tested
+(test/claimsPublication.test.ts, "P125-01 (R1-04)" battery — mismatched,
+malformed, and non-object producer records each leave ZERO store
+interactions, and the pinned identity still permits the full valid
+publication path with the pin persisted in pointer and manifest). The
+CLI's pinned-identity validation is retained as defense in depth.
+
 #### What code enforces vs. what GitHub repository controls must enforce
 
 Code-enforced (this repository): repository, branch, workflow path +

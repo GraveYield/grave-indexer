@@ -61,6 +61,7 @@ import {
   TRUSTED_CLAIMS_PRODUCER_BRANCH,
   TRUSTED_CLAIMS_PRODUCER_WORKFLOW_PATH,
   TRUSTED_CLAIMS_PRODUCER_WORKFLOW_NAME,
+  PINNED_CLAIMS_PRODUCER_IDENTITY,
   assertVerifierIssuedClaimsHandoff,
   type ClaimsProducerHandoffResult,
 } from "./claimsProducerHandoff.js";
@@ -798,6 +799,38 @@ export async function runClaimsPublicationSequence(opts: {
   //   * a verifier-issued handoff whose exposed artifact bytes no longer
   //     hash to the digest recorded at verification time.
   assertVerifierIssuedClaimsHandoff(input.verifiedHandoff);
+
+  // ── P125-01 (R1-04): PINNED PRODUCER IDENTITY, enforced at the
+  // publication boundary ──
+  // `input.producer` is CALLER-SUPPLIED metadata that the sequence
+  // persists VERBATIM into the immutable manifest and the stable pointer
+  // (steps 1-9 below). Trusting it here would let a caller submit a
+  // genuine verifier-issued handoff while naming a DIFFERENT producer in
+  // the publication input — contradictory producer provenance in the
+  // published pointer and manifest. The authoritative identity is the
+  // code constant PINNED_CLAIMS_PRODUCER_IDENTITY — the SAME pin the
+  // handoff verifier and the CLI enforce — never caller input, an
+  // environment variable, or configuration. The check runs here, BEFORE
+  // any store interaction (including read-only lookups) and long before
+  // the first publication write, so a mismatched, malformed, or
+  // non-object producer record is refused with ZERO side effects. The
+  // CLI's own pinned-identity validation is retained upstream as defense
+  // in depth, but it is NOT the trust boundary: this in-sequence check is.
+  if (typeof input.producer !== "object" || input.producer === null || Array.isArray(input.producer)) {
+    throw new ClaimsPublicationError(
+      "input.producer must be an object carrying non-empty identity and version — publication refuses malformed producer metadata (P125-01)",
+    );
+  }
+  if (input.producer.identity !== PINNED_CLAIMS_PRODUCER_IDENTITY) {
+    throw new ClaimsPublicationError(
+      `producer identity ${JSON.stringify(input.producer.identity)} does not match the pinned producer identity ${JSON.stringify(PINNED_CLAIMS_PRODUCER_IDENTITY)} — refusing publication (P125-01)`,
+    );
+  }
+  if (typeof input.producer.version !== "string" || input.producer.version.length === 0) {
+    throw new ClaimsPublicationError(
+      `producer version must be a non-empty string (got ${JSON.stringify(input.producer.version)}) — publication refuses malformed producer metadata (P125-01)`,
+    );
+  }
 
   // P125-01 (R1-02): OWNED-BYTE SNAPSHOT at the trust boundary. Every
   // later step of this sequence — claims-grade validation, digest,
