@@ -1341,7 +1341,14 @@ describe("D5 publication integration", () => {
 describe("D5 production publication wiring (R4)", () => {
   const SOURCE_COMMIT = "b".repeat(40);
   const ENV_KEY = "GY_REVALIDATION_RPC_URL";
+  // D5 Track B: the production wiring REQUIRES the producer endpoint (a
+  // missing SNAPSHOTTER_RPC_URL must never silently disable the
+  // endpoint-independence guard), so these tests provision a producer URL
+  // on a clearly distinct host from the revalidation mock.
+  const PRODUCER_ENV_KEY = "SNAPSHOTTER_RPC_URL";
+  const MOCK_PRODUCER_RPC_URL = "http://producer-primary.invalid:8899";
   let savedEnv: string | undefined;
+  let savedProducerEnv: string | undefined;
 
   // (Local copy of the publication-input builder from the integration
   // describe above, bound to THIS describe's source commit.)
@@ -1367,6 +1374,8 @@ describe("D5 production publication wiring (R4)", () => {
   function useRpcEnv(value: string | undefined): void {
     if (value === undefined) delete process.env[ENV_KEY];
     else process.env[ENV_KEY] = value;
+    if (value === undefined) delete process.env[PRODUCER_ENV_KEY];
+    else process.env[PRODUCER_ENV_KEY] = MOCK_PRODUCER_RPC_URL;
   }
 
   test("the CLI gate built from the handoff supplies the governed ledger and publishes a sink-bearing artifact", async () => {
@@ -1378,6 +1387,7 @@ describe("D5 production publication wiring (R4)", () => {
       locks: [{ globalId: 51n, amount: 900n, owner: lockOwner }],
     });
     savedEnv = process.env[ENV_KEY];
+    savedProducerEnv = process.env[PRODUCER_ENV_KEY];
     useRpcEnv(MOCK_RPC_URL);
     try {
       // The REAL handoff pipeline (Actions mock) mints a verifier-issued
@@ -1406,6 +1416,8 @@ describe("D5 production publication wiring (R4)", () => {
       }
     } finally {
       useRpcEnv(savedEnv);
+      if (savedProducerEnv === undefined) delete process.env[PRODUCER_ENV_KEY];
+      else process.env[PRODUCER_ENV_KEY] = savedProducerEnv;
     }
   });
 
@@ -1416,6 +1428,7 @@ describe("D5 production publication wiring (R4)", () => {
       sink: { owner: sinkOwner, balance: 500n },
     });
     savedEnv = process.env[ENV_KEY];
+    savedProducerEnv = process.env[PRODUCER_ENV_KEY];
     useRpcEnv(MOCK_RPC_URL);
     try {
       // A handoff minted for a NO-SINK artifact carries no ledger bytes —
@@ -1445,11 +1458,14 @@ describe("D5 production publication wiring (R4)", () => {
       }
     } finally {
       useRpcEnv(savedEnv);
+      if (savedProducerEnv === undefined) delete process.env[PRODUCER_ENV_KEY];
+      else process.env[PRODUCER_ENV_KEY] = savedProducerEnv;
     }
   });
 
   test("a missing GY_REVALIDATION_RPC_URL fails closed BEFORE any gate is built", () => {
     savedEnv = process.env[ENV_KEY];
+    savedProducerEnv = process.env[PRODUCER_ENV_KEY];
     useRpcEnv(undefined);
     try {
       assert.throws(
@@ -1462,6 +1478,8 @@ describe("D5 production publication wiring (R4)", () => {
       );
     } finally {
       useRpcEnv(savedEnv);
+      if (savedProducerEnv === undefined) delete process.env[PRODUCER_ENV_KEY];
+      else process.env[PRODUCER_ENV_KEY] = savedProducerEnv;
     }
   });
 });

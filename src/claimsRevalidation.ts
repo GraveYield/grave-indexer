@@ -396,6 +396,85 @@ export interface TokenLockRead {
   servedSlot: number;
 }
 
+// ---------------------------------------------------------------------------
+// Endpoint-independence guard (D5 Track B, defense in depth).
+//
+// INDEPENDENCE IS, FUNDAMENTALLY, AN OPERATIONAL/OWNER CONTROL (see the
+// module docs): no string comparison can prove that two hosts are operated by
+// different infrastructure. What this guard DOES catch fail-closed is the
+// concrete misconfiguration where the revalidation secret is set to the
+// PRODUCER's endpoint (same URL, or the same host:port under a different
+// scheme, path, or credential) — a second request to the same endpoint can
+// never be independent evidence, and silently running it would violate the
+// documented gate. It is wired at the production CLIs, which consult the
+// producer's `SNAPSHOTTER_RPC_URL` when the environment also carries it. The
+// PRODUCTION publication path additionally REQUIRES the producer endpoint to
+// be present (see src/claimsPublishCli.ts): a missing producer configuration
+// must never silently disable the guard there.
+//
+// SECRET DISCIPLINE: the error NEVER quotes either URL, its host, or any
+// credential-bearing material — only the stable failure code and a fixed
+// remediation sentence.
+// ---------------------------------------------------------------------------
+
+/**
+ * Reduce an RPC URL to its comparable endpoint identity (hostname only):
+ * scheme, port, path, userinfo and query are ALL stripped by construction —
+ * none of them is allowed to serve as an escape hatch from the same-host
+ * check (fail-closed posture). Returns `null` for URLs that cannot be parsed
+ * — unparseable endpoints are the constructor's fail-closed business, not
+ * this guard's.
+ */
+export function revalidationEndpointIdentityKey(rpcUrl: string): string | null {
+  try {
+    const url = new URL(rpcUrl.trim());
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    // url.hostname already excludes userinfo; lowercasing is defensive.
+    return url.hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/** The stable failure code for the same-endpoint misconfiguration. */
+export const REVALIDATION_ENDPOINT_NOT_INDEPENDENT = "revalidation-endpoint-not-independent";
+
+/** The stable failure code for a producer endpoint that is set but unusable. */
+export const REVALIDATION_ENDPOINT_PRODUCER_UNPARSEABLE = "revalidation-endpoint-producer-url-unparseable";
+
+/**
+ * Fail closed when the configured revalidation endpoint IS the producer's
+ * endpoint (same identity key — the same HOSTNAME, under any scheme, port,
+ * path, or credential: none of those is an escape). Absent/blank producer
+ * URLs pass through untouched (whether the producer endpoint is REQUIRED at
+ * all is a property of the CALLING context — the production publication path
+ * enforces presence itself, see src/claimsPublishCli.ts). A producer URL
+ * that IS set but cannot be parsed as http(s) fails closed: independence
+ * cannot be verified, so it is never silently assumed.
+ */
+export function assertRevalidationEndpointIndependence(opts: {
+  revalidationRpcUrl: string;
+  producerRpcUrl?: string | null | undefined;
+}): void {
+  const producer = (opts.producerRpcUrl ?? "").trim();
+  if (producer.length === 0) return;
+  const producerKey = revalidationEndpointIdentityKey(producer);
+  if (producerKey === null) {
+    throw new ClaimsRevalidationError(
+      REVALIDATION_ENDPOINT_PRODUCER_UNPARSEABLE,
+      "SNAPSHOTTER_RPC_URL is set but is not a parseable http(s) URL: the endpoint-independence guard cannot verify independence and fails closed instead of silently passing (URLs are never logged or printed)",
+    );
+  }
+  const revalidationKey = revalidationEndpointIdentityKey(opts.revalidationRpcUrl);
+  if (revalidationKey === null) return;
+  if (revalidationKey === producerKey) {
+    throw new ClaimsRevalidationError(
+      REVALIDATION_ENDPOINT_NOT_INDEPENDENT,
+      "the revalidation RPC endpoint resolves to the same endpoint identity as the producer RPC endpoint: a second request to the same endpoint is NOT independent evidence (D5 gate 3) — configure GY_REVALIDATION_RPC_URL with a genuinely independent provider (URLs are never logged or printed)",
+    );
+  }
+}
+
 /**
  * The independent revalidation source. One instance = ONE endpoint: the
  * caller (not this module) is responsible for it being genuinely
