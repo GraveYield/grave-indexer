@@ -407,7 +407,10 @@ export interface TokenLockRead {
 // scheme, path, or credential) — a second request to the same endpoint can
 // never be independent evidence, and silently running it would violate the
 // documented gate. It is wired at the production CLIs, which consult the
-// producer's `SNAPSHOTTER_RPC_URL` when the environment also carries it.
+// producer's `SNAPSHOTTER_RPC_URL` when the environment also carries it. The
+// PRODUCTION publication path additionally REQUIRES the producer endpoint to
+// be present (see src/claimsPublishCli.ts): a missing producer configuration
+// must never silently disable the guard there.
 //
 // SECRET DISCIPLINE: the error NEVER quotes either URL, its host, or any
 // credential-bearing material — only the stable failure code and a fixed
@@ -436,11 +439,18 @@ export function revalidationEndpointIdentityKey(rpcUrl: string): string | null {
 /** The stable failure code for the same-endpoint misconfiguration. */
 export const REVALIDATION_ENDPOINT_NOT_INDEPENDENT = "revalidation-endpoint-not-independent";
 
+/** The stable failure code for a producer endpoint that is set but unusable. */
+export const REVALIDATION_ENDPOINT_PRODUCER_UNPARSEABLE = "revalidation-endpoint-producer-url-unparseable";
+
 /**
  * Fail closed when the configured revalidation endpoint IS the producer's
  * endpoint (same identity key — the same HOSTNAME, under any scheme, port,
- * path, or credential: none of those is an escape). Absent/blank/unparseable
- * producer URLs are not comparable here and pass through untouched.
+ * path, or credential: none of those is an escape). Absent/blank producer
+ * URLs pass through untouched (whether the producer endpoint is REQUIRED at
+ * all is a property of the CALLING context — the production publication path
+ * enforces presence itself, see src/claimsPublishCli.ts). A producer URL
+ * that IS set but cannot be parsed as http(s) fails closed: independence
+ * cannot be verified, so it is never silently assumed.
  */
 export function assertRevalidationEndpointIndependence(opts: {
   revalidationRpcUrl: string;
@@ -449,7 +459,12 @@ export function assertRevalidationEndpointIndependence(opts: {
   const producer = (opts.producerRpcUrl ?? "").trim();
   if (producer.length === 0) return;
   const producerKey = revalidationEndpointIdentityKey(producer);
-  if (producerKey === null) return;
+  if (producerKey === null) {
+    throw new ClaimsRevalidationError(
+      REVALIDATION_ENDPOINT_PRODUCER_UNPARSEABLE,
+      "SNAPSHOTTER_RPC_URL is set but is not a parseable http(s) URL: the endpoint-independence guard cannot verify independence and fails closed instead of silently passing (URLs are never logged or printed)",
+    );
+  }
   const revalidationKey = revalidationEndpointIdentityKey(opts.revalidationRpcUrl);
   if (revalidationKey === null) return;
   if (revalidationKey === producerKey) {

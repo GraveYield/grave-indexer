@@ -11,6 +11,17 @@
 // guarantees that a second request to the SAME endpoint can never be
 // presented as independent evidence.
 //
+// PRODUCTION WIRING: the production publication path
+// (`revalidationGateFromEnv` in src/claimsPublishCli.ts) additionally
+// REQUIRES `SNAPSHOTTER_RPC_URL` to be present and parseable — a missing or
+// malformed producer configuration must never silently disable the guard in
+// the execution that actually performs the revalidation. (The standalone
+// revalidation CLI keeps the guard as defense in depth only, since it can
+// legitimately run outside the publication context.) The production
+// workflow forwards the producer endpoint from the `SNAPSHOTTER_RPC_URL`
+// secret — its wiring is validated statically by
+// test/publishWorkflowEndpointWiring.test.ts.
+//
 // SECRET DISCIPLINE is part of the contract: no error message may quote an
 // endpoint URL, a host name, or any credential-bearing material.
 
@@ -20,6 +31,7 @@ import assert from "node:assert/strict";
 import {
   ClaimsRevalidationError,
   REVALIDATION_ENDPOINT_NOT_INDEPENDENT,
+  REVALIDATION_ENDPOINT_PRODUCER_UNPARSEABLE,
   assertRevalidationEndpointIndependence,
   revalidationEndpointIdentityKey,
 } from "../src/claimsRevalidation.js";
@@ -94,10 +106,20 @@ describe("assertRevalidationEndpointIndependence", () => {
     );
   });
 
-  test("absent, blank, or unparseable producer URL passes through (nothing comparable)", () => {
-    for (const producer of [undefined, null, "", "   ", "not a url", "ftp://x.example.com"]) {
+  test("an absent or blank producer URL passes through (nothing comparable)", () => {
+    for (const producer of [undefined, null, "", "   "]) {
       assert.doesNotThrow(() =>
         assertRevalidationEndpointIndependence({ revalidationRpcUrl: REVAL, producerRpcUrl: producer as string | null | undefined }),
+      );
+    }
+  });
+
+  test("a SET but unparseable producer URL fails closed — independence is never silently assumed", () => {
+    for (const producer of ["not a url", "ftp://x.example.com", "   garbage   "]) {
+      assert.throws(
+        () => assertRevalidationEndpointIndependence({ revalidationRpcUrl: REVAL, producerRpcUrl: producer }),
+        (err: unknown) => err instanceof ClaimsRevalidationError && err.code === REVALIDATION_ENDPOINT_PRODUCER_UNPARSEABLE,
+        `set-but-unparseable producer URL must fail closed: ${producer}`,
       );
     }
   });
@@ -170,10 +192,48 @@ describe("production CLI wiring — revalidationGateFromEnv", () => {
     );
   });
 
-  test("without SNAPSHOTTER_RPC_URL the guard is inert (prior behavior preserved)", () => {
+  test("a missing SNAPSHOTTER_RPC_URL fails closed in the production wiring — the guard cannot be silently disabled by absent configuration", () => {
     withEnv({ GY_REVALIDATION_RPC_URL: "https://reval.example.com/rpc", SNAPSHOTTER_RPC_URL: undefined }, () => {
-      const gate = revalidationGateFromEnv(HANDOFF);
-      assert.equal(typeof gate.verify, "function");
+      assert.throws(
+        () => revalidationGateFromEnv(HANDOFF),
+        (err: unknown) =>
+          err instanceof ClaimsPublicationError && err.message.includes("SNAPSHOTTER_RPC_URL is required"),
+      );
     });
+  });
+
+  test("a malformed (set but unparseable) SNAPSHOTTER_RPC_URL fails closed in the production wiring", () => {
+    for (const producer of ["not a url", "ftp://producer.example.com"]) {
+      withEnv({ GY_REVALIDATION_RPC_URL: "https://reval.example.com/rpc", SNAPSHOTTER_RPC_URL: producer }, () => {
+        assert.throws(
+          () => revalidationGateFromEnv(HANDOFF),
+          (err: unknown) => err instanceof ClaimsRevalidationError && err.code === REVALIDATION_ENDPOINT_PRODUCER_UNPARSEABLE,
+        );
+      });
+    }
+  });
+
+  test("a same-host rejection performs NO RPC access and produces NO publication side effect", () => {
+    const realFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    globalThis.fetch = (async (..._args: Parameters<typeof fetch>) => {
+      fetchCalls += 1;
+      throw new Error("network access attempted during the same-host rejection");
+    }) as typeof fetch;
+    try {
+      // The guard rejects synchronously BEFORE the revalidation gate object
+      // is built; gate.verify (the sole RPC entry of the publication path)
+      // can therefore never run, and nothing else in this wiring touches
+      // the network or the release store.
+      withEnv({ GY_REVALIDATION_RPC_URL: "https://same.example.com/rpc", SNAPSHOTTER_RPC_URL: "https://same.example.com/producer" }, () => {
+        assert.throws(
+          () => revalidationGateFromEnv(HANDOFF),
+          (err: unknown) => err instanceof ClaimsRevalidationError && err.code === REVALIDATION_ENDPOINT_NOT_INDEPENDENT,
+        );
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    assert.equal(fetchCalls, 0);
   });
 });
