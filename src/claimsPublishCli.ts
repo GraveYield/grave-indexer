@@ -51,6 +51,7 @@ import {
   claimsTrustedProducerEvidenceFromHandoff,
 } from "./claimsPublication.js";
 import {
+  assertRevalidationEndpointIndependence,
   claimsRevalidationGate,
   type ClaimsRevalidationGate,
 } from "./claimsRevalidation.js";
@@ -171,6 +172,14 @@ export function revalidationGateFromEnv(handoff: ClaimsProducerHandoffResult): C
       "GY_REVALIDATION_RPC_URL is required: claims publication runs independent second-RPC revalidation (D5) and has no skip path",
     );
   }
+  // D5 Track B defense in depth: if the environment ALSO carries the
+  // producer's `SNAPSHOTTER_RPC_URL`, a revalidation endpoint that IS the
+  // producer endpoint (same identity) fails closed BEFORE the gate is built
+  // and before any RPC call (URLs are never printed).
+  assertRevalidationEndpointIndependence({
+    revalidationRpcUrl: rpcUrl,
+    producerRpcUrl: process.env["SNAPSHOTTER_RPC_URL"],
+  });
   const gateOpts: { rpcUrl: string; sinkLedgerBytes?: Uint8Array } = { rpcUrl };
   if (handoff.sinkLedgerBytes !== null) {
     gateOpts.sinkLedgerBytes = handoff.sinkLedgerBytes;
@@ -219,6 +228,12 @@ async function main(): Promise<number> {
       "GY_REVALIDATION_RPC_URL is required: claims publication runs independent second-RPC revalidation (D5) and has no skip path",
     );
   }
+  // Same-endpoint guard runs here too, so a misconfigured pair fails closed
+  // BEFORE the handoff and before any publication side effect.
+  assertRevalidationEndpointIndependence({
+    revalidationRpcUrl: process.env["GY_REVALIDATION_RPC_URL"] ?? "",
+    producerRpcUrl: process.env["SNAPSHOTTER_RPC_URL"],
+  });
   // P125-01 evidence propagation (R1): the publish callback receives the
   // TYPED handoff result. The trusted-producer evidence persisted in the
   // immutable manifest is derived EXCLUSIVELY from that validated result

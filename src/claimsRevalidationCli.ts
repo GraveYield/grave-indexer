@@ -21,7 +21,7 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 
-import { ClaimsRevalidationError, revalidateClaimsArtifact, claimsRevalidationGate } from "./claimsRevalidation.js";
+import { ClaimsRevalidationError, assertRevalidationEndpointIndependence, revalidateClaimsArtifact, claimsRevalidationGate } from "./claimsRevalidation.js";
 import { ClaimsArtifactError } from "./claimsArtifact.js";
 
 interface Args {
@@ -57,6 +57,13 @@ async function main(): Promise<number> {
       "GY_REVALIDATION_RPC_URL is required: independent second-RPC revalidation has no skip path (the URL is never printed)",
     );
   }
+  // D5 Track B defense in depth: when the environment ALSO carries the
+  // producer's endpoint, refuse to "revalidate" against the same endpoint
+  // (fail closed BEFORE any RPC call; URLs are never printed).
+  assertRevalidationEndpointIndependence({
+    revalidationRpcUrl: rpcUrl,
+    producerRpcUrl: process.env["SNAPSHOTTER_RPC_URL"],
+  });
   const artifactBytes = new Uint8Array(readFileSync(args.artifactPath));
   const gateOpts: { rpcUrl: string; sinkLedgerBytes?: Uint8Array } = { rpcUrl };
   const sinkLedgerBytes = args.sinkLedgerPath ? new Uint8Array(readFileSync(args.sinkLedgerPath)) : undefined;
