@@ -160,6 +160,30 @@ jobs:
           # the revalidation evidence (release asset
           # claims-artifact-revalidation.json).
           GY_REVALIDATION_RPC_URL: ${{ secrets.GY_REVALIDATION_RPC_URL }}
+          # D5 Track B — the PRODUCER endpoint is forwarded from the
+          # `SNAPSHOTTER_RPC_URL` secret so the endpoint-independence guard
+          # (src/claimsPublishCli.ts →
+          # assertRevalidationEndpointIndependence) can compare the two
+          # endpoints IN THIS production execution. The secret name is
+          # reused from the producer workflow (`claims-snapshot.yml` in
+          # GraveYield/graveyield-protocol) — the same name IS the
+          # repository convention; no new name is introduced. Without this
+          # forwarding the guard would pass unit tests yet be silently
+          # inert in production, so the publication CLI additionally fails
+          # closed when the value is absent or unparseable. SECRET
+          # DISCIPLINE: the value crosses into the step ONLY as an
+          # environment variable (GitHub expands `env:` values, never shell
+          # text) — never as a workflow input, never as a command-line
+          # argument, never interpolated into the `run:` script — and it is
+          # never printed, echoed, or logged. OPERATIONAL PREREQUISITE: the
+          # `SNAPSHOTTER_RPC_URL` secret must be provisioned on THIS
+          # repository (GraveYield/grave-indexer) with the producer's RPC
+          # endpoint BEFORE the next production publication; the workflow
+          # never requests, displays, or logs its value, and an
+          # unprovisioned secret fails the publication closed at the CLI's
+          # required-environment gate rather than silently skipping the
+          # guard.
+          SNAPSHOTTER_RPC_URL: ${{ secrets.SNAPSHOTTER_RPC_URL }}
           CLAIMS_PRODUCER_RUN_ID: ${{ inputs.producer_run_id }}
           CLAIMS_SOURCE_COMMIT: ${{ inputs.source_commit }}
           CLAIMS_PRODUCER_IDENTITY: ${{ inputs.producer_identity }}
