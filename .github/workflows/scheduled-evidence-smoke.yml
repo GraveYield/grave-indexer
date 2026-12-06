@@ -49,7 +49,9 @@ jobs:
           echo "DEVNET_RPC_URL secret is not set — no-op (forks and untrusted contexts skip cleanly)."
       - name: Run the evidence-path matrix
         if: env.DEVNET_RPC_URL != ''
+        shell: bash
         run: |
+          set -o pipefail
           node --import tsx/esm src/cli.ts verify-path | tee verify-path-report.txt
         env:
           DATA_DIR: ./data
@@ -89,7 +91,9 @@ jobs:
           echo "MAINNET_RPC_URL secret is not set — no-op (a private mainnet endpoint should be attached before relying on this job)."
       - name: Run one discovery cycle
         if: env.MAINNET_RPC_URL != ''
+        shell: bash
         run: |
+          set -o pipefail
           node --import tsx/esm src/cli.ts discover | tee discovery-report.txt
         env:
           DATA_DIR: ./data
