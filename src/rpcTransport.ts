@@ -204,9 +204,12 @@ export function extractJsonRpcMethod(body: unknown): string {
 // Matches arbitrary scheme URLs (http/https/ws/wss/ftp/ftps/grpc/grpcs) up to
 // whitespace or surrounding delimiter punctuation.
 const URL_RE = /\b(?:https?|wss?|ftps?|grpcs?):\/\/[^\s"'<>`()\[\]{},;]+/gi;
-// Matches protocol-relative URLs (e.g. //rpc.example.com/v1?api-key=...) when
-// preceded by start-of-string, whitespace, or opening punctuation.
-const PROTO_REL_URL_RE = /(^|[\s"'`(\[{<])\/\/[A-Za-z0-9._~:-]+(?:\/[^\s"'<>`()\[\]{},;]*)?/g;
+// Matches protocol-relative URLs (e.g. //rpc.example.com/v1?api-key=... or
+// //rpc.example.com?api-key=...) preceded by start-of-string, whitespace,
+// opening punctuation, or key-value delimiters (`=`, `:`), while preserving
+// surrounding punctuation and ordinary non-URL text.
+const PROTO_REL_URL_RE =
+  /(^|[\s"'`(\[{<=:])\/\/(?:[A-Za-z0-9._~:@-]*[.:][A-Za-z0-9._~:@-]+(?:[/?#][^\s"'<>`()\[\]{},;]*)?|[A-Za-z0-9._~:@-]+[/?#][^\s"'<>`()\[\]{},;]*)/g;
 // Matches HTTP auth schemes (Bearer / Basic) and credential-bearing headers/params
 // in plain (`=`, `:`) or percent-encoded (`%3D`) forms.
 const AUTH_SCHEME_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi;

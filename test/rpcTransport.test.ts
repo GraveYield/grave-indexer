@@ -921,6 +921,32 @@ describe("rpcTransport — credential-safe telemetry & bounded counters", () => 
     assert.ok(clean.includes("[REDACTED_CREDENTIAL]"));
   });
 
+  test("redacts protocol-relative URLs after '=' and ':' delimiters including query-only URLs without path", () => {
+    const msg =
+      "redirect=//rpc.example.com?api-key=QONLY_123, " +
+      "upstream://edge.example.org?token=COLON_456; " +
+      "host=(//user:pass@node.example.net:8899?secret=PORT_789) " +
+      "internal=//cluster-proxy?key=INT_000";
+    const clean = sanitizeProviderText(msg, undefined, 500);
+
+    assert.doesNotMatch(clean, /rpc\.example\.com|edge\.example\.org|node\.example\.net|cluster-proxy/i);
+    assert.equal(clean.includes("QONLY_123"), false);
+    assert.equal(clean.includes("COLON_456"), false);
+    assert.equal(clean.includes("PORT_789"), false);
+    assert.equal(clean.includes("INT_000"), false);
+    assert.equal(clean.includes("user:pass"), false);
+    assert.equal(
+      clean,
+      "redirect=[REDACTED_URL], upstream:[REDACTED_URL]; host=([REDACTED_URL]) internal=[REDACTED_URL]",
+    );
+  });
+
+  test("preserves ordinary non-URL text, single slashes, and comment-like double slashes", () => {
+    const ordinary = "Too many requests (code -32005): window=1s, ratio 1/2; note: // retry after backoff";
+    const clean = sanitizeProviderText(ordinary, undefined, 500);
+    assert.equal(clean, ordinary);
+  });
+
   test("preserves non-sensitive provider error code/message while bounding large non-2xx bodies", async () => {
     const events: RpcAttemptTelemetry[] = [];
     const hugeBody = JSON.stringify({
