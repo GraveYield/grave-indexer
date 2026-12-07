@@ -429,8 +429,9 @@ export function revalidationEndpointIdentityKey(rpcUrl: string): string | null {
   try {
     const url = new URL(rpcUrl.trim());
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    // url.hostname already excludes userinfo; lowercasing is defensive.
-    return url.hostname.toLowerCase();
+    // url.hostname already excludes userinfo; lowercase and strip trailing
+    // FQDN root dots so `host.example.com.` cannot bypass `host.example.com`.
+    return url.hostname.toLowerCase().replace(/\.+$/, "");
   } catch {
     return null;
   }

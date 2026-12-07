@@ -101,6 +101,10 @@ describe("assertRevalidationEndpointIndependence", () => {
 
   test("a different port on the SAME host fails closed too — ports are not an escape hatch", () => {
     assert.throws(
+      () => assertRevalidationEndpointIndependence({ revalidationRpcUrl: "https://reval.example.com./", producerRpcUrl: "https://reval.example.com" }),
+      (err: unknown) => err instanceof ClaimsRevalidationError && err.code === REVALIDATION_ENDPOINT_NOT_INDEPENDENT,
+    );
+    assert.throws(
       () => assertRevalidationEndpointIndependence({ revalidationRpcUrl: "https://reval.example.com", producerRpcUrl: "https://reval.example.com:8443" }),
       (err: unknown) => err instanceof ClaimsRevalidationError && err.code === REVALIDATION_ENDPOINT_NOT_INDEPENDENT,
     );
