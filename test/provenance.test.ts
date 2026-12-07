@@ -45,8 +45,17 @@ describe("provenance", () => {
   test("endpoint classification REDACTS URLs to kinds (no API keys in evidence)", () => {
     assert.equal(endpointKindFor("https://api.mainnet-beta.solana.com"), "public-rpc");
     assert.equal(endpointKindFor("https://api.devnet.solana.com"), "public-rpc");
+    assert.equal(endpointKindFor("https://API.MAINNET-BETA.SOLANA.COM:443/"), "public-rpc");
     assert.equal(endpointKindFor("https://solana-mainnet.g.alchemy.com/v2/APIKEY123"), "private-rpc");
     assert.equal(endpointKindFor("https://my-helius-endpoint.helius-rpc.com/?api-key=xyz"), "private-rpc");
+  });
+
+  test("endpoint classification uses exact hostname matching (rejects query/path/subdomain spoofing)", () => {
+    assert.equal(endpointKindFor("https://evil.example.com/?next=api.mainnet-beta.solana.com"), "private-rpc");
+    assert.equal(endpointKindFor("https://evil.example.com/api.devnet.solana.com"), "private-rpc");
+    assert.equal(endpointKindFor("https://api.mainnet-beta.solana.com.evil.com/"), "private-rpc");
+    assert.equal(endpointKindFor("https://fake-api.devnet.solana.com/"), "private-rpc");
+    assert.equal(endpointKindFor("not-a-url"), "private-rpc");
   });
 
   test("freshness policy: age in slots, rewind treated as infinitely stale", () => {
