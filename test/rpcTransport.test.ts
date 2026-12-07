@@ -8,15 +8,25 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import {
+  DEFAULT_BASE_DELAY_MS,
+  DEFAULT_DEADLINE_MS,
+  DEFAULT_MAX_ATTEMPTS,
+  DEFAULT_MAX_DELAY_MS,
   RpcDeadlineExceededError,
   RpcRetryExhaustedError,
   backoffDelayMs,
+  extractJsonRpcMethod,
+  getRpcTransportMetrics,
   governed,
   governorInFlight,
   mapWithConcurrency,
   parseRetryAfter,
   resetGovernors,
+  resetRpcTransportMetrics,
+  resolveTransportOptions,
   rpcJsonRequest,
+  sanitizeProviderText,
+  type RpcAttemptTelemetry,
 } from "../src/rpcTransport.js";
 
 /** Deterministic RNG (jitter = 0) and instant sleep. */
@@ -24,7 +34,7 @@ const rng = (): number => 0;
 const sleep = (): Promise<void> => Promise.resolve();
 const now = (): number => Date.now();
 
-const T = { maxAttempts: 4, baseDelayMs: 10, maxDelayMs: 50, deadlineMs: 5_000, rng, sleep, now };
+const T = { maxAttempts: 4, baseDelayMs: 10, maxDelayMs: 50, deadlineMs: 5_000, rng, sleep, now, onTelemetry: () => {} };
 
 /** A Response with the given status/headers/body. */
 function res(status: number, body: unknown, headers: Record<string, string> = {}): Response {
@@ -160,14 +170,24 @@ describe("rpcTransport — retry-aware request", () => {
     }
   });
 
-  test("backoff is exponential with full jitter and capped", () => {
-    const rngHigh = (): number => 0.999999;
-    assert.equal(backoffDelayMs(1, 100, 10_000, rng), 0);
-    assert.ok(backoffDelayMs(1, 100, 10_000, rngHigh) <= 100);
-    assert.ok(backoffDelayMs(2, 100, 10_000, rngHigh) <= 200);
-    assert.ok(backoffDelayMs(5, 100, 10_000, rngHigh) <= 1_600);
-    assert.ok(backoffDelayMs(9, 100, 10_000, rngHigh) <= 10_000); // cap holds
-    assert.ok(backoffDelayMs(20, 100, 10_000, rngHigh) <= 10_000); // exponent clamped
+  test("backoff is exponential with ±25% jitter and capped at maxMs", () => {
+    const rngLow = (): number => 0;
+    const rngMid = (): number => 0.5;
+    const rngHigh = (): number => 1;
+    // Retry 1 (base 100): [75, 125]
+    assert.equal(backoffDelayMs(1, 100, 10_000, rngLow), 75);
+    assert.equal(backoffDelayMs(1, 100, 10_000, rngMid), 100);
+    assert.equal(backoffDelayMs(1, 100, 10_000, rngHigh), 125);
+    // Retry 2 (200): [150, 250]
+    assert.equal(backoffDelayMs(2, 100, 10_000, rngLow), 150);
+    assert.equal(backoffDelayMs(2, 100, 10_000, rngHigh), 250);
+    // Retry 5 (1600): [1200, 2000]
+    assert.equal(backoffDelayMs(5, 100, 10_000, rngLow), 1_200);
+    assert.equal(backoffDelayMs(5, 100, 10_000, rngHigh), 2_000);
+    // Capped at maxMs = 10_000 (never exceeds maxMs)
+    assert.equal(backoffDelayMs(9, 100, 10_000, rngLow), 7_500);
+    assert.equal(backoffDelayMs(9, 100, 10_000, rngHigh), 10_000);
+    assert.equal(backoffDelayMs(20, 100, 10_000, rngHigh), 10_000); // exponent clamped
   });
 
   test("parseRetryAfter handles delta-seconds and HTTP-date forms", () => {
@@ -617,5 +637,361 @@ describe("rpcTransport — in-band JSON-RPC error handling (retryJsonRpcErrors)"
         return true;
       },
     );
+  });
+});
+
+// ─── Helius retry-policy alignment & credential-safe telemetry ──────────
+
+describe("rpcTransport — Helius retry-policy alignment", () => {
+  test("default transport options match Helius documented guidance", () => {
+    const resolved = resolveTransportOptions();
+    assert.equal(resolved.maxAttempts, 5);
+    assert.equal(resolved.maxAttempts, DEFAULT_MAX_ATTEMPTS);
+    assert.equal(resolved.baseDelayMs, 1_000);
+    assert.equal(resolved.baseDelayMs, DEFAULT_BASE_DELAY_MS);
+    assert.equal(resolved.maxDelayMs, 30_000);
+    assert.equal(resolved.maxDelayMs, DEFAULT_MAX_DELAY_MS);
+    assert.equal(resolved.deadlineMs, 30_000);
+    assert.equal(resolved.deadlineMs, DEFAULT_DEADLINE_MS);
+    assert.equal(resolved.retryJsonRpcErrors, false);
+  });
+
+  test("default 5-attempt schedule retries HTTP 429 with ±25% exponential backoff and succeeds", async () => {
+    let clock = 1_700_000_000_000;
+    const delays: number[] = [];
+    let calls = 0;
+    const out = await rpcJsonRequest(
+      "https://mainnet.helius-rpc.com/?api-key=secret-key-1234",
+      { jsonrpc: "2.0", id: 1, method: "getProgramAccounts", params: [] },
+      {
+        now: () => clock,
+        rng: () => 0.5, // midpoint -> exact 1x nominal exponential delay
+        sleep: async (ms) => {
+          delays.push(ms);
+          clock += ms;
+        },
+        onTelemetry: () => {},
+        fetchImpl: (async () => {
+          calls++;
+          clock += 20;
+          if (calls < 5) {
+            return res(429, { jsonrpc: "2.0", error: { code: -32005, message: "Too many requests" }, id: 1 });
+          }
+          return res(200, { jsonrpc: "2.0", id: 1, result: [] });
+        }) as typeof fetch,
+      },
+    );
+    assert.equal(calls, 5);
+    assert.deepEqual(delays, [1_000, 2_000, 4_000, 8_000]);
+    assert.deepEqual(out, { jsonrpc: "2.0", id: 1, result: [] });
+  });
+
+  test("default 5-attempt budget exhausts on repeated HTTP 429 and surfaces sanitized provider error", async () => {
+    let clock = 1_700_000_000_000;
+    let calls = 0;
+    await assert.rejects(
+      rpcJsonRequest(
+        "https://mainnet.helius-rpc.com/?api-key=MY_SECRET_KEY",
+        { jsonrpc: "2.0", id: 1, method: "getProgramAccounts", params: [] },
+        {
+          now: () => clock,
+          rng: () => 0, // -25% jitter -> 750 + 1500 + 3000 + 6000 = 11250 ms < 30s deadline
+          sleep: async (ms) => {
+            clock += ms;
+          },
+          onTelemetry: () => {},
+          fetchImpl: (async () => {
+            calls++;
+            clock += 10;
+            return res(429, { jsonrpc: "2.0", error: { code: -32005, message: "Too many requests" }, id: 1 });
+          }) as typeof fetch,
+        },
+      ),
+      (err: unknown) => {
+        assert.ok(err instanceof RpcRetryExhaustedError);
+        assert.equal(err.attempts, 5);
+        assert.equal(err.lastHttpStatus, 429);
+        assert.ok(err.lastError.includes("-32005"));
+        assert.ok(err.lastError.includes("Too many requests"));
+        assert.ok(!err.message.includes("MY_SECRET_KEY"));
+        return true;
+      },
+    );
+    assert.equal(calls, 5);
+  });
+
+  test("HTTP 408 and all configured retryable statuses (408, 425, 429, 500, 502, 503, 504) are retried", async () => {
+    for (const status of [408, 425, 429, 500, 502, 503, 504]) {
+      let calls = 0;
+      const out = await rpcJsonRequest(
+        "https://mainnet.helius-rpc.com",
+        { jsonrpc: "2.0", id: 1, method: "getSlot" },
+        {
+          ...T,
+          fetchImpl: (async () => {
+            calls++;
+            return calls === 1 ? res(status, `transient ${status}`) : res(200, { result: status });
+          }) as typeof fetch,
+        },
+      );
+      assert.equal(calls, 2, `status ${status} must retry once and succeed`);
+      assert.deepEqual(out, { result: status });
+    }
+  });
+
+  test("non-retryable HTTP statuses (400, 401, 403, 404, 409, 422) fail immediately on attempt 1", async () => {
+    for (const status of [400, 401, 403, 404, 409, 422]) {
+      let calls = 0;
+      const events: RpcAttemptTelemetry[] = [];
+      await assert.rejects(
+        rpcJsonRequest(
+          "https://mainnet.helius-rpc.com/?api-key=DO_NOT_LEAK",
+          { jsonrpc: "2.0", id: 1, method: "getSlot" },
+          {
+            ...T,
+            onTelemetry: (e) => events.push(e),
+            fetchImpl: (async () => {
+              calls++;
+              return res(status, `client error ${status}`);
+            }) as typeof fetch,
+          },
+        ),
+        new RegExp(`HTTP ${status}.*non-retryable`),
+      );
+      assert.equal(calls, 1, `status ${status} must not retry`);
+      assert.equal(events.length, 1);
+      assert.equal(events[0]!.outcome, "non_retryable");
+      assert.equal(events[0]!.httpStatus, status);
+    }
+  });
+
+  test("Retry-After supports HTTP-date end-to-end and falls back to backoff on invalid values", async () => {
+    let clock = 1_700_000_000_000;
+    const delays: number[] = [];
+    const events: RpcAttemptTelemetry[] = [];
+    let calls = 0;
+    const futureDate = new Date(clock + 4_000).toUTCString();
+
+    await rpcJsonRequest(
+      "https://mainnet.helius-rpc.com",
+      { jsonrpc: "2.0", id: 1, method: "getProgramAccounts" },
+      {
+        maxAttempts: 5,
+        baseDelayMs: 1_000,
+        maxDelayMs: 30_000,
+        deadlineMs: 30_000,
+        now: () => clock,
+        rng: () => 0.5,
+        sleep: async (ms) => {
+          delays.push(ms);
+          clock += ms;
+        },
+        onTelemetry: (e) => events.push(e),
+        fetchImpl: (async () => {
+          calls++;
+          if (calls === 1) return res(429, "", { "retry-after": futureDate });
+          if (calls === 2) return res(429, "", { "retry-after": "not-a-valid-date" });
+          return res(200, { result: "ok" });
+        }) as typeof fetch,
+      },
+    );
+
+    assert.equal(calls, 3);
+    assert.deepEqual(delays, [4_000, 2_000]);
+    assert.equal(events[0]!.retryAfterPresent, true);
+    assert.equal(events[0]!.retryAfterMs, 4_000);
+    assert.equal(events[1]!.retryAfterPresent, true);
+    assert.equal(events[1]!.retryAfterMs, null);
+    assert.equal(events[1]!.retryDelayMs, 2_000);
+  });
+
+  test("excessive Retry-After exceeding remaining deadline fails closed with RpcDeadlineExceededError", async () => {
+    let clock = 1_700_000_000_000;
+    let slept = false;
+    const events: RpcAttemptTelemetry[] = [];
+
+    await assert.rejects(
+      rpcJsonRequest(
+        "https://mainnet.helius-rpc.com",
+        { jsonrpc: "2.0", id: 1, method: "getProgramAccounts" },
+        {
+          maxAttempts: 5,
+          baseDelayMs: 1_000,
+          maxDelayMs: 30_000,
+          deadlineMs: 10_000,
+          now: () => clock,
+          rng: () => 0.5,
+          sleep: async () => {
+            slept = true;
+          },
+          onTelemetry: (e) => events.push(e),
+          fetchImpl: (async () => {
+            clock += 100;
+            return res(429, { error: { code: -32005, message: "Too many requests" } }, { "retry-after": "120" });
+          }) as typeof fetch,
+        },
+      ),
+      (err: unknown) => err instanceof RpcDeadlineExceededError && err.deadlineMs === 10_000,
+    );
+
+    assert.equal(slept, false, "must not sleep past the request deadline");
+    assert.equal(events.length, 1);
+    assert.equal(events[0]!.outcome, "deadline_exceeded");
+    assert.equal(events[0]!.retryAfterPresent, true);
+    assert.equal(events[0]!.retryAfterMs, 120_000);
+  });
+
+  test("deadline exhaustion during exponential backoff stops retries before exceeding deadline", async () => {
+    let clock = 1_700_000_000_000;
+    const delays: number[] = [];
+    const events: RpcAttemptTelemetry[] = [];
+
+    await assert.rejects(
+      rpcJsonRequest(
+        "https://mainnet.helius-rpc.com",
+        { jsonrpc: "2.0", id: 1, method: "getProgramAccounts" },
+        {
+          maxAttempts: 5,
+          baseDelayMs: 1_000,
+          maxDelayMs: 30_000,
+          deadlineMs: 2_500,
+          now: () => clock,
+          rng: () => 0.5, // delays would be 1000, then 2000 (1000+2000 > 2500)
+          sleep: async (ms) => {
+            delays.push(ms);
+            clock += ms;
+          },
+          onTelemetry: (e) => events.push(e),
+          fetchImpl: (async () => {
+            clock += 50;
+            return res(429, "rate limited");
+          }) as typeof fetch,
+        },
+      ),
+      (err: unknown) => err instanceof RpcDeadlineExceededError && err.deadlineMs === 2_500,
+    );
+
+    assert.deepEqual(delays, [1_000]);
+    assert.equal(events.length, 2);
+    assert.equal(events[0]!.outcome, "retry");
+    assert.equal(events[1]!.outcome, "deadline_exceeded");
+  });
+});
+
+describe("rpcTransport — credential-safe telemetry & bounded counters", () => {
+  test("sanitizes URLs, API keys, auth headers, and truncates long provider error messages", () => {
+    const rpcUrl = "https://mainnet.helius-rpc.com/?api-key=TOP_SECRET_9999&cluster=mainnet";
+    const noisy =
+      `Upstream https://mainnet.helius-rpc.com/?api-key=TOP_SECRET_9999 rejected ` +
+      `Authorization: Bearer eyJhbGciOi.payload.sig x-api-key=ANOTHER_SECRET ` +
+      `with ${"x".repeat(300)}`;
+    const clean = sanitizeProviderText(noisy, rpcUrl);
+
+    assert.ok(!clean.includes("TOP_SECRET_9999"));
+    assert.ok(!clean.includes("eyJhbGciOi"));
+    assert.ok(!clean.includes("ANOTHER_SECRET"));
+    assert.ok(!clean.includes("https://mainnet.helius-rpc.com"));
+    assert.ok(clean.includes("[REDACTED_URL]"));
+    assert.ok(clean.includes("[REDACTED_CREDENTIAL]"));
+    assert.ok(clean.length <= 160);
+    assert.ok(clean.endsWith("..."));
+  });
+
+  test("extractJsonRpcMethod handles single, batch, and unknown bodies", () => {
+    assert.equal(extractJsonRpcMethod({ jsonrpc: "2.0", id: 1, method: "getProgramAccounts" }), "getProgramAccounts");
+    assert.equal(
+      extractJsonRpcMethod([{ method: "getSlot" }, { method: "getMultipleAccounts" }]),
+      "batch:getSlot,getMultipleAccounts",
+    );
+    assert.equal(extractJsonRpcMethod({}), "unknown");
+  });
+
+  test("emits complete structured telemetry (attempt, status, duration, delay, outcome) and updates bounded counters", async () => {
+    resetRpcTransportMetrics();
+    let clock = 1_700_000_000_000;
+    const events: RpcAttemptTelemetry[] = [];
+    let calls = 0;
+
+    await rpcJsonRequest(
+      "https://mainnet.helius-rpc.com/?api-key=SUPER_SECRET_TOKEN",
+      { jsonrpc: "2.0", id: 1, method: "getProgramAccounts", params: [] },
+      {
+        maxAttempts: 5,
+        baseDelayMs: 1_000,
+        maxDelayMs: 30_000,
+        deadlineMs: 30_000,
+        endpointRole: "discovery",
+        now: () => clock,
+        rng: () => 0.5,
+        sleep: async (ms) => {
+          clock += ms;
+        },
+        onTelemetry: (e) => events.push(e),
+        fetchImpl: (async () => {
+          calls++;
+          clock += 75;
+          if (calls === 1) {
+            return res(
+              429,
+              {
+                jsonrpc: "2.0",
+                error: {
+                  code: -32005,
+                  message: "Too many requests for https://mainnet.helius-rpc.com/?api-key=SUPER_SECRET_TOKEN",
+                },
+                id: 1,
+              },
+              { "retry-after": "2" },
+            );
+          }
+          return res(200, { jsonrpc: "2.0", id: 1, result: [] });
+        }) as typeof fetch,
+      },
+    );
+
+    assert.equal(events.length, 2);
+
+    const first = events[0]!;
+    assert.equal(first.timestampUtc, new Date(1_700_000_000_000).toISOString());
+    assert.equal(first.method, "getProgramAccounts");
+    assert.equal(first.endpointKind, "private-rpc");
+    assert.equal(first.endpointRole, "discovery");
+    assert.equal(first.attempt, 1);
+    assert.equal(first.maxAttempts, 5);
+    assert.equal(first.httpStatus, 429);
+    assert.equal(first.jsonRpcErrorCode, -32005);
+    assert.ok(first.jsonRpcErrorMessage?.includes("Too many requests"));
+    assert.ok(!first.jsonRpcErrorMessage?.includes("SUPER_SECRET_TOKEN"));
+    assert.equal(first.durationMs, 75);
+    assert.equal(first.retryAfterPresent, true);
+    assert.equal(first.retryAfterMs, 2_000);
+    assert.equal(first.retryDelayMs, 2_000);
+    assert.equal(first.outcome, "retry");
+    assert.equal(first.totalAttempts, 1);
+    assert.equal(first.inFlight, 1);
+    assert.equal(first.requestsLastSecond, 1);
+
+    const second = events[1]!;
+    assert.equal(second.attempt, 2);
+    assert.equal(second.httpStatus, 200);
+    assert.equal(second.jsonRpcErrorCode, null);
+    assert.equal(second.jsonRpcErrorMessage, null);
+    assert.equal(second.durationMs, 75);
+    assert.equal(second.retryAfterPresent, false);
+    assert.equal(second.retryDelayMs, null);
+    assert.equal(second.outcome, "success");
+    assert.equal(second.totalAttempts, 2);
+
+    const snap = getRpcTransportMetrics(clock);
+    assert.equal(snap.length, 1);
+    assert.equal(snap[0]!.method, "getProgramAccounts");
+    assert.equal(snap[0]!.endpointKind, "private-rpc");
+    assert.equal(snap[0]!.totalRequests, 2);
+    assert.equal(snap[0]!.totalRetries, 1);
+    assert.equal(snap[0]!.totalFailures, 0);
+    assert.equal(snap[0]!.inFlight, 0);
+    assert.equal(snap[0]!.peakInFlight, 1);
+    assert.equal(snap[0]!.requestsLastSecond, 1); // first attempt aged out (>1000 ms ago)
+    resetRpcTransportMetrics();
   });
 });
