@@ -1,27 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Retry-aware JSON-RPC transport with a provider-aware rate governor and
-// bounded concurrency (Option 2 — Part 1 item B/C).
+// Retry-aware JSON-RPC transport with a provider-aware rate governor,
+// bounded concurrency, and credential-safe per-attempt telemetry
+// (Option 2 — Part 1 item B/C; Helius retry-policy alignment).
 //
 // Properties:
 //
 //   * BOUNDED RETRIES — a small, finite retry budget per request over the
-//     retryable class (HTTP 429, 5xx, network/transport failures). Never
-//     unbounded: when the budget is exhausted the request FAILS with an
-//     explicit `RpcRetryExhaustedError` — exhaustion is a typed outcome
+//     retryable class (HTTP 408, 425, 429, 5xx, network/transport failures).
+//     Never unbounded: when the budget is exhausted the request FAILS with
+//     an explicit `RpcRetryExhaustedError` — exhaustion is a typed outcome
 //     the caller must surface, never a silent success and never negative
 //     evidence.
-//   * EXPONENTIAL BACKOFF + JITTER — full jitter over an exponentially
-//     growing window; deterministic per attempt via an injectable RNG so
-//     tests are reproducible.
+//   * EXPONENTIAL BACKOFF + ±25% JITTER — aligned with Helius's documented
+//     rate-limit guidance (5 attempts, ~1,000 ms initial delay, 2x backoff
+//     up to 30,000 ms, ±25% jitter); deterministic per attempt via an
+//     injectable RNG so tests are reproducible.
 //   * RETRY-AFTER — an HTTP 429 (or 503) carrying `Retry-After` (seconds
-//     or HTTP-date) is honored once, capped by the deadline budget.
+//     or HTTP-date) is honored when valid, capped by the deadline budget.
 //   * DEADLINES — an absolute wall-clock deadline bounds the WHOLE
 //     request (including all retries); expiry raises
 //     `RpcDeadlineExceededError` (typed, fail-closed).
-//   * SECRET-FREE ERRORS — error messages never embed the RPC URL (it
-//     may carry an api-key query parameter); only the endpoint KIND is
-//     recorded (provenance.ts convention).
+//   * SECRET-FREE ERRORS & TELEMETRY — error messages and structured
+//     telemetry never embed RPC URLs, API keys, query strings, or auth
+//     headers; only endpoint KIND/role and sanitized, truncated provider
+//     error summaries are recorded.
 //   * RATE GOVERNOR — a process-global governor throttles RPC issuance
 //     per endpoint kind (provider-aware defaults; env-overridable), so
 //     concurrent enrichment across pools cannot stampede a public
@@ -33,6 +36,333 @@
 // response or throws a typed error.
 
 import { endpointKindFor, type EndpointKind } from "./provenance.js";
+
+/** Default retry-policy constants aligned with Helius rate-limit guidance. */
+export const DEFAULT_MAX_ATTEMPTS = 5;
+export const DEFAULT_BASE_DELAY_MS = 1_000;
+export const DEFAULT_MAX_DELAY_MS = 30_000;
+export const DEFAULT_DEADLINE_MS = 30_000;
+
+const MAX_ERROR_BODY_BYTES = 4_096;
+const MAX_SANITIZED_ERROR_CHARS = 160;
+const MAX_METRIC_KEYS = 128;
+const MAX_WINDOW_TIMESTAMPS = 1_024;
+
+/** Terminal or intermediate outcome of a single RPC attempt. */
+export type RpcAttemptOutcome =
+  | "success"
+  | "retry"
+  | "exhausted"
+  | "deadline_exceeded"
+  | "non_retryable"
+  | "permanent_rpc_error";
+
+/** Credential-safe structured telemetry emitted per RPC attempt. */
+export interface RpcAttemptTelemetry {
+  readonly timestampUtc: string;
+  readonly method: string;
+  readonly endpointKind: EndpointKind;
+  readonly endpointRole: string;
+  readonly attempt: number;
+  readonly maxAttempts: number;
+  readonly httpStatus: number | null;
+  readonly jsonRpcErrorCode: number | null;
+  readonly jsonRpcErrorMessage: string | null;
+  readonly durationMs: number;
+  readonly retryAfterPresent: boolean;
+  readonly retryAfterMs: number | null;
+  readonly retryDelayMs: number | null;
+  readonly outcome: RpcAttemptOutcome;
+  readonly totalAttempts: number;
+  readonly inFlight: number;
+  readonly requestsLastSecond: number;
+}
+
+/** Bounded per-(endpointKind, method) transport counter snapshot. */
+export interface RpcMethodMetricsSnapshot {
+  readonly endpointKind: EndpointKind;
+  readonly method: string;
+  readonly totalRequests: number;
+  readonly totalRetries: number;
+  readonly totalFailures: number;
+  readonly inFlight: number;
+  readonly peakInFlight: number;
+  readonly requestsLastSecond: number;
+}
+
+interface MethodMetricState {
+  readonly endpointKind: EndpointKind;
+  readonly method: string;
+  totalRequests: number;
+  totalRetries: number;
+  totalFailures: number;
+  inFlight: number;
+  peakInFlight: number;
+  /** Timestamps (ms) of requests issued in the trailing 1,000 ms window. */
+  recentTimestamps: number[];
+}
+
+const RPC_METRICS = new Map<string, MethodMetricState>();
+
+function pruneWindow(timestamps: number[], nowMs: number): void {
+  const cutoff = nowMs - 1_000;
+  let drop = 0;
+  while (drop < timestamps.length && timestamps[drop]! <= cutoff) {
+    drop++;
+  }
+  if (drop > 0) {
+    timestamps.splice(0, drop);
+  }
+  if (timestamps.length > MAX_WINDOW_TIMESTAMPS) {
+    timestamps.splice(0, timestamps.length - MAX_WINDOW_TIMESTAMPS);
+  }
+}
+
+function getOrCreateMetric(endpointKind: EndpointKind, method: string): MethodMetricState {
+  const key = `${endpointKind}:${method}`;
+  let state = RPC_METRICS.get(key);
+  if (state) return state;
+  if (RPC_METRICS.size >= MAX_METRIC_KEYS) {
+    const overflowKey = `${endpointKind}:__other__`;
+    state = RPC_METRICS.get(overflowKey);
+    if (state) return state;
+    state = {
+      endpointKind,
+      method: "__other__",
+      totalRequests: 0,
+      totalRetries: 0,
+      totalFailures: 0,
+      inFlight: 0,
+      peakInFlight: 0,
+      recentTimestamps: [],
+    };
+    RPC_METRICS.set(overflowKey, state);
+    return state;
+  }
+  state = {
+    endpointKind,
+    method,
+    totalRequests: 0,
+    totalRetries: 0,
+    totalFailures: 0,
+    inFlight: 0,
+    peakInFlight: 0,
+    recentTimestamps: [],
+  };
+  RPC_METRICS.set(key, state);
+  return state;
+}
+
+/** Return a point-in-time snapshot of bounded RPC transport counters. */
+export function getRpcTransportMetrics(nowMs = Date.now()): RpcMethodMetricsSnapshot[] {
+  const out: RpcMethodMetricsSnapshot[] = [];
+  for (const state of RPC_METRICS.values()) {
+    pruneWindow(state.recentTimestamps, nowMs);
+    out.push({
+      endpointKind: state.endpointKind,
+      method: state.method,
+      totalRequests: state.totalRequests,
+      totalRetries: state.totalRetries,
+      totalFailures: state.totalFailures,
+      inFlight: state.inFlight,
+      peakInFlight: state.peakInFlight,
+      requestsLastSecond: state.recentTimestamps.length,
+    });
+  }
+  return out;
+}
+
+/** Reset bounded RPC transport counters (tests only). */
+export function resetRpcTransportMetrics(): void {
+  RPC_METRICS.clear();
+}
+
+/** Extract the JSON-RPC method name(s) from a request body without logging params. */
+export function extractJsonRpcMethod(body: unknown): string {
+  if (Array.isArray(body) && body.length > 0) {
+    const methods: string[] = [];
+    for (const item of body) {
+      if (item !== null && typeof item === "object") {
+        const m = (item as { method?: unknown }).method;
+        if (typeof m === "string" && m.length > 0 && !methods.includes(m)) {
+          methods.push(m.slice(0, 48));
+          if (methods.length >= 4) break;
+        }
+      }
+    }
+    return methods.length > 0 ? `batch:${methods.join(",")}` : "batch:unknown";
+  }
+  if (body !== null && typeof body === "object") {
+    const m = (body as { method?: unknown }).method;
+    if (typeof m === "string" && m.length > 0) {
+      return m.slice(0, 64);
+    }
+  }
+  return "unknown";
+}
+
+// Matches arbitrary scheme URLs (http/https/ws/wss/ftp/ftps/grpc/grpcs) up to
+// whitespace or surrounding delimiter punctuation.
+const URL_RE = /\b(?:https?|wss?|ftps?|grpcs?):\/\/[^\s"'<>`()\[\]{},;]+/gi;
+// Matches protocol-relative URLs (e.g. //rpc.example.com/v1?api-key=... or
+// //rpc.example.com?api-key=...) preceded by start-of-string, whitespace,
+// opening punctuation, or key-value delimiters (`=`, `:`), while preserving
+// surrounding punctuation and ordinary non-URL text.
+const PROTO_REL_URL_RE =
+  /(^|[\s"'`(\[{<=:])\/\/(?:[A-Za-z0-9._~:@-]*[.:][A-Za-z0-9._~:@-]+(?:[/?#][^\s"'<>`()\[\]{},;]*)?|[A-Za-z0-9._~:@-]+[/?#][^\s"'<>`()\[\]{},;]*)/g;
+// Matches HTTP auth schemes (Bearer / Basic) and credential-bearing headers/params
+// in plain (`=`, `:`) or percent-encoded (`%3D`) forms.
+const AUTH_SCHEME_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi;
+const HEADER_OR_PARAM_SECRET_RE =
+  /\b(proxy-authorization|authorization|x-api-key|api[-_]?key|access[-_]?token|auth[-_]?token|token|secret|password|passwd|pwd|jwt)\s*([:=]|%3d)\s*(?:(?:Bearer|Basic)\s+)?(?:(?!%26)[^\s,"';&)\]}<>])+/gi;
+
+/**
+ * Sanitize and truncate provider error text so arbitrary URLs, endpoint paths,
+ * query-string keys, authorization headers, encoded parameters, and embedded
+ * credentials cannot leak into logs, telemetry, or thrown errors.
+ */
+export function sanitizeProviderText(
+  raw: string,
+  rpcUrl?: string,
+  maxChars = MAX_SANITIZED_ERROR_CHARS,
+): string {
+  let out = raw;
+  if (rpcUrl) {
+    out = out.split(rpcUrl).join("[REDACTED_URL]");
+    try {
+      const parsed = new URL(rpcUrl);
+      const originAndPath = `${parsed.origin}${parsed.pathname}`;
+      if (originAndPath.length > 0) {
+        out = out.split(originAndPath).join("[REDACTED_URL]");
+      }
+      if (parsed.search) {
+        out = out.split(parsed.search).join("[REDACTED_QUERY]");
+      }
+      if (parsed.username && parsed.username.length >= 3) {
+        out = out.split(parsed.username).join("[REDACTED_CREDENTIAL]");
+      }
+      if (parsed.password && parsed.password.length >= 3) {
+        out = out.split(parsed.password).join("[REDACTED_CREDENTIAL]");
+      }
+      for (const [, val] of parsed.searchParams.entries()) {
+        if (val.length >= 4) {
+          out = out.split(val).join("[REDACTED_CREDENTIAL]");
+          const encoded = encodeURIComponent(val);
+          if (encoded !== val) {
+            out = out.split(encoded).join("[REDACTED_CREDENTIAL]");
+          }
+        }
+      }
+    } catch {
+      /* rpcUrl may be a non-URL test string */
+    }
+  }
+  out = out.replace(URL_RE, "[REDACTED_URL]");
+  out = out.replace(PROTO_REL_URL_RE, "$1[REDACTED_URL]");
+  out = out.replace(AUTH_SCHEME_RE, "$1 [REDACTED_CREDENTIAL]");
+  out = out.replace(HEADER_OR_PARAM_SECRET_RE, "$1$2[REDACTED_CREDENTIAL]");
+  out = out.replace(/[\r\n\t\x00-\x1f\x7f]+/g, " ").trim();
+  if (out.length > maxChars) {
+    return `${out.slice(0, Math.max(0, maxChars - 3))}...`;
+  }
+  return out;
+}
+
+interface ParsedProviderError {
+  jsonRpcErrorCode: number | null;
+  jsonRpcErrorMessage: string | null;
+}
+
+/**
+ * Read a bounded slice of a non-2xx HTTP response body, extract any JSON-RPC
+ * or REST error code/message, and sanitize it before releasing the socket.
+ */
+async function readBoundedErrorInfo(res: Response, rpcUrl: string): Promise<ParsedProviderError> {
+  let rawText = "";
+  try {
+    if (res.body && typeof res.body.getReader === "function") {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let bytesRead = 0;
+      try {
+        while (bytesRead < MAX_ERROR_BODY_BYTES) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            const remaining = MAX_ERROR_BODY_BYTES - bytesRead;
+            const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+            rawText += decoder.decode(slice, { stream: true });
+            bytesRead += slice.byteLength;
+          }
+        }
+        rawText += decoder.decode();
+      } finally {
+        try {
+          await reader.cancel();
+        } catch {
+          /* ignore stream cancel errors */
+        }
+      }
+    } else {
+      rawText = (await res.text()).slice(0, MAX_ERROR_BODY_BYTES);
+    }
+  } catch {
+    return { jsonRpcErrorCode: null, jsonRpcErrorMessage: null };
+  }
+
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    return { jsonRpcErrorCode: null, jsonRpcErrorMessage: null };
+  }
+
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      error?: unknown;
+      code?: unknown;
+      message?: unknown;
+      details?: unknown;
+    } | null;
+    if (parsed !== null && typeof parsed === "object") {
+      if (parsed.error !== null && typeof parsed.error === "object") {
+        const errObj = parsed.error as { code?: unknown; message?: unknown };
+        const code = typeof errObj.code === "number" && Number.isFinite(errObj.code) ? errObj.code : null;
+        const msg =
+          typeof errObj.message === "string" && errObj.message.trim().length > 0
+            ? sanitizeProviderText(errObj.message, rpcUrl)
+            : null;
+        return { jsonRpcErrorCode: code, jsonRpcErrorMessage: msg };
+      }
+      const code = typeof parsed.code === "number" && Number.isFinite(parsed.code) ? parsed.code : null;
+      const candidate =
+        typeof parsed.details === "string" && parsed.details.trim().length > 0
+          ? parsed.details
+          : typeof parsed.message === "string" && parsed.message.trim().length > 0
+            ? parsed.message
+            : typeof parsed.error === "string" && parsed.error.trim().length > 0
+              ? parsed.error
+              : null;
+      return {
+        jsonRpcErrorCode: code,
+        jsonRpcErrorMessage: candidate ? sanitizeProviderText(candidate, rpcUrl) : null,
+      };
+    }
+  } catch {
+    /* non-JSON body: fall back to sanitized text snippet */
+  }
+
+  return {
+    jsonRpcErrorCode: null,
+    jsonRpcErrorMessage: sanitizeProviderText(trimmed, rpcUrl),
+  };
+}
+
+function defaultEmitTelemetry(event: RpcAttemptTelemetry): void {
+  // Emit structured single-line telemetry to stderr on retry and terminal
+  // failure paths only, so stdout/JSON outputs remain untouched on clean runs.
+  if (event.outcome !== "success") {
+    console.error(`[rpc-telemetry] ${JSON.stringify(event)}`);
+  }
+}
 
 /** Typed error: the bounded retry budget was exhausted. */
 export class RpcRetryExhaustedError extends Error {
@@ -141,14 +471,18 @@ export function classifyJsonRpcError(error: unknown): JsonRpcErrorClass {
 
 /** Transport configuration (all bounds REQUIRED to be finite). */
 export interface RpcTransportOptions {
-  /** Total retry attempts INCLUDING the first (must be >= 1). Default 4. */
+  /** Total retry attempts INCLUDING the first (must be >= 1). Default 5. */
   maxAttempts?: number;
-  /** Base delay for exponential backoff (ms). Default 250. */
+  /** Base delay for exponential backoff (ms). Default 1,000. */
   baseDelayMs?: number;
-  /** Backoff cap (ms). Default 8,000. */
+  /** Backoff cap (ms). Default 30,000. */
   maxDelayMs?: number;
   /** Absolute deadline for the whole request incl. retries (ms). Default 30,000. */
   deadlineMs?: number;
+  /** Optional non-sensitive endpoint role label (e.g. "discovery", "revalidation"). Default "rpc". */
+  endpointRole?: string;
+  /** Optional per-attempt telemetry sink. When omitted, retry and terminal failure events are written to stderr. */
+  onTelemetry?: (event: RpcAttemptTelemetry) => void;
   /** Injectable fetch (tests). Defaults to global fetch. */
   fetchImpl?: typeof fetch;
   /** Injectable RNG for jitter (tests). Defaults to Math.random. */
@@ -173,6 +507,8 @@ export interface ResolvedTransportOptions {
   baseDelayMs: number;
   maxDelayMs: number;
   deadlineMs: number;
+  endpointRole: string;
+  onTelemetry: (event: RpcAttemptTelemetry) => void;
   fetchImpl: typeof fetch;
   rng: () => number;
   now: () => number;
@@ -181,15 +517,17 @@ export interface ResolvedTransportOptions {
 }
 
 export function resolveTransportOptions(opts?: RpcTransportOptions): ResolvedTransportOptions {
-  const maxAttempts = opts?.maxAttempts ?? 4;
+  const maxAttempts = opts?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
   if (!Number.isInteger(maxAttempts) || maxAttempts < 1) {
     throw new Error(`maxAttempts must be a positive integer, got ${maxAttempts}`);
   }
   return {
     maxAttempts,
-    baseDelayMs: opts?.baseDelayMs ?? 250,
-    maxDelayMs: opts?.maxDelayMs ?? 8_000,
-    deadlineMs: opts?.deadlineMs ?? 30_000,
+    baseDelayMs: opts?.baseDelayMs ?? DEFAULT_BASE_DELAY_MS,
+    maxDelayMs: opts?.maxDelayMs ?? DEFAULT_MAX_DELAY_MS,
+    deadlineMs: opts?.deadlineMs ?? DEFAULT_DEADLINE_MS,
+    endpointRole: opts?.endpointRole ?? "rpc",
+    onTelemetry: opts?.onTelemetry ?? defaultEmitTelemetry,
     fetchImpl: opts?.fetchImpl ?? fetch,
     rng: opts?.rng ?? Math.random,
     now: opts?.now ?? Date.now,
@@ -210,15 +548,20 @@ export function parseRetryAfter(value: string | null | undefined, nowMs: number)
   return Number.isFinite(date) ? Math.max(0, date - nowMs) : null;
 }
 
-/** Full-jitter backoff delay for a retry attempt (1-based retry index). */
+/**
+ * Exponential backoff with ±25% jitter for a retry attempt (1-based retry index),
+ * aligned with Helius's documented retry guidance and strictly capped at `maxMs`.
+ */
 export function backoffDelayMs(retryIndex: number, baseMs: number, maxMs: number, rng: () => number): number {
-  const exp = baseMs * 2 ** Math.min(retryIndex - 1, 16);
+  if (baseMs <= 0 || maxMs <= 0) return 0;
+  const exp = baseMs * 2 ** Math.min(Math.max(retryIndex - 1, 0), 16);
   const cap = Math.min(exp, maxMs);
-  // full jitter: uniform in [0, cap]
-  return Math.floor(rng() * cap);
+  const r = Math.min(1, Math.max(0, rng()));
+  // ±25% jitter: uniform in [0.75 * cap, 1.25 * cap], clamped to maxMs.
+  return Math.min(Math.round(cap * (0.75 + 0.5 * r)), maxMs);
 }
 
-const RETRYABLE_STATUS = new Set([425, 429, 500, 502, 503, 504]);
+const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
 
 /** One validated JSON-RPC HTTP request under the retry-aware transport. */
 export async function rpcJsonRequest(
@@ -228,17 +571,86 @@ export async function rpcJsonRequest(
 ): Promise<unknown> {
   const o = resolveTransportOptions(opts);
   const endpointKind = endpointKindFor(rpcUrl);
+  const method = extractJsonRpcMethod(body);
+  const metrics = getOrCreateMetric(endpointKind, method);
   const deadline = o.now() + o.deadlineMs;
   let attempts = 0;
   let lastHttpStatus = 0;
   let retryAfterUnhonored = false;
+  let lastSanitizedError = "";
+
+  const emit = (params: {
+    attemptStartMs: number;
+    attemptEndMs: number;
+    httpStatus: number | null;
+    jsonRpcErrorCode: number | null;
+    jsonRpcErrorMessage: string | null;
+    retryAfterPresent: boolean;
+    retryAfterMs: number | null;
+    retryDelayMs: number | null;
+    outcome: RpcAttemptOutcome;
+    inFlightAtStart: number;
+    requestsLastSecond: number;
+  }): void => {
+    try {
+      o.onTelemetry({
+        timestampUtc: new Date(params.attemptStartMs).toISOString(),
+        method,
+        endpointKind,
+        endpointRole: o.endpointRole,
+        attempt: attempts,
+        maxAttempts: o.maxAttempts,
+        httpStatus: params.httpStatus,
+        jsonRpcErrorCode: params.jsonRpcErrorCode,
+        jsonRpcErrorMessage: params.jsonRpcErrorMessage,
+        durationMs: Math.max(0, params.attemptEndMs - params.attemptStartMs),
+        retryAfterPresent: params.retryAfterPresent,
+        retryAfterMs: params.retryAfterMs,
+        retryDelayMs: params.retryDelayMs,
+        outcome: params.outcome,
+        totalAttempts: attempts,
+        inFlight: params.inFlightAtStart,
+        requestsLastSecond: params.requestsLastSecond,
+      });
+    } catch {
+      /* telemetry must never mask or alter RPC outcomes */
+    }
+  };
 
   while (attempts < o.maxAttempts) {
-    const remaining = deadline - o.now();
+    const attemptStartMs = o.now();
+    const remaining = deadline - attemptStartMs;
     if (remaining <= 0) {
+      metrics.totalFailures++;
+      pruneWindow(metrics.recentTimestamps, attemptStartMs);
+      emit({
+        attemptStartMs,
+        attemptEndMs: attemptStartMs,
+        httpStatus: lastHttpStatus || null,
+        jsonRpcErrorCode: null,
+        jsonRpcErrorMessage: lastSanitizedError || null,
+        retryAfterPresent: false,
+        retryAfterMs: null,
+        retryDelayMs: null,
+        outcome: "deadline_exceeded",
+        inFlightAtStart: metrics.inFlight,
+        requestsLastSecond: metrics.recentTimestamps.length,
+      });
       throw new RpcDeadlineExceededError(endpointKind, o.deadlineMs);
     }
+
     attempts++;
+    metrics.totalRequests++;
+    if (attempts > 1) metrics.totalRetries++;
+    metrics.inFlight++;
+    if (metrics.inFlight > metrics.peakInFlight) {
+      metrics.peakInFlight = metrics.inFlight;
+    }
+    const inFlightAtStart = metrics.inFlight;
+    pruneWindow(metrics.recentTimestamps, attemptStartMs);
+    metrics.recentTimestamps.push(attemptStartMs);
+    const requestsLastSecond = metrics.recentTimestamps.length;
+
     let res: Response;
     try {
       res = await o.fetchImpl(rpcUrl, {
@@ -250,20 +662,77 @@ export async function rpcJsonRequest(
         signal: AbortSignal.timeout(remaining),
       });
     } catch (err) {
-      // Transport failure (network, timeout). Retryable within budget.
+      metrics.inFlight = Math.max(0, metrics.inFlight - 1);
+      const attemptEndMs = o.now();
       lastHttpStatus = 0;
-      if (attempts >= o.maxAttempts || deadline - o.now() <= 0) {
-        if (deadline - o.now() <= 0 && attempts < o.maxAttempts) {
+      const sanitizedErr = sanitizeProviderText(String(err), rpcUrl);
+      lastSanitizedError = sanitizedErr;
+
+      if (attempts >= o.maxAttempts || deadline - attemptEndMs <= 0) {
+        metrics.totalFailures++;
+        if (deadline - attemptEndMs <= 0 && attempts < o.maxAttempts) {
+          emit({
+            attemptStartMs,
+            attemptEndMs,
+            httpStatus: null,
+            jsonRpcErrorCode: null,
+            jsonRpcErrorMessage: sanitizedErr,
+            retryAfterPresent: false,
+            retryAfterMs: null,
+            retryDelayMs: null,
+            outcome: "deadline_exceeded",
+            inFlightAtStart,
+            requestsLastSecond,
+          });
           throw new RpcDeadlineExceededError(endpointKind, o.deadlineMs);
         }
-        if (attempts >= o.maxAttempts) {
-          throw new RpcRetryExhaustedError(endpointKind, attempts, lastHttpStatus, false, String(err).slice(0, 200));
-        }
+        emit({
+          attemptStartMs,
+          attemptEndMs,
+          httpStatus: null,
+          jsonRpcErrorCode: null,
+          jsonRpcErrorMessage: sanitizedErr,
+          retryAfterPresent: false,
+          retryAfterMs: null,
+          retryDelayMs: null,
+          outcome: "exhausted",
+          inFlightAtStart,
+          requestsLastSecond,
+        });
+        throw new RpcRetryExhaustedError(endpointKind, attempts, lastHttpStatus, false, sanitizedErr);
       }
+
       const delay = backoffDelayMs(attempts, o.baseDelayMs, o.maxDelayMs, o.rng);
-      if (o.now() + delay >= deadline) {
+      if (attemptEndMs + delay >= deadline) {
+        metrics.totalFailures++;
+        emit({
+          attemptStartMs,
+          attemptEndMs,
+          httpStatus: null,
+          jsonRpcErrorCode: null,
+          jsonRpcErrorMessage: sanitizedErr,
+          retryAfterPresent: false,
+          retryAfterMs: null,
+          retryDelayMs: delay,
+          outcome: "deadline_exceeded",
+          inFlightAtStart,
+          requestsLastSecond,
+        });
         throw new RpcDeadlineExceededError(endpointKind, o.deadlineMs);
       }
+      emit({
+        attemptStartMs,
+        attemptEndMs,
+        httpStatus: null,
+        jsonRpcErrorCode: null,
+        jsonRpcErrorMessage: sanitizedErr,
+        retryAfterPresent: false,
+        retryAfterMs: null,
+        retryDelayMs: delay,
+        outcome: "retry",
+        inFlightAtStart,
+        requestsLastSecond,
+      });
       await o.sleep(delay);
       continue;
     }
@@ -271,33 +740,99 @@ export async function rpcJsonRequest(
     if (!res.ok) {
       lastHttpStatus = res.status;
       const retryAfterRaw = res.headers.get("retry-after");
-      const retryAfterMs = parseRetryAfter(retryAfterRaw, o.now());
-      // Drain the body so the socket is released even on failure paths.
-      try {
-        await res.arrayBuffer();
-      } catch {
-        /* body already consumed / connection torn down */
-      }
+      const retryAfterPresent = retryAfterRaw !== null;
+      const afterReadStartMs = o.now();
+      const retryAfterMs = parseRetryAfter(retryAfterRaw, afterReadStartMs);
+      const errInfo = await readBoundedErrorInfo(res, rpcUrl);
+      metrics.inFlight = Math.max(0, metrics.inFlight - 1);
+      const attemptEndMs = o.now();
+
+      const errSummary =
+        errInfo.jsonRpcErrorCode !== null && errInfo.jsonRpcErrorMessage
+          ? `code ${errInfo.jsonRpcErrorCode}: ${errInfo.jsonRpcErrorMessage}`
+          : errInfo.jsonRpcErrorMessage ?? (errInfo.jsonRpcErrorCode !== null ? `code ${errInfo.jsonRpcErrorCode}` : "");
+      lastSanitizedError = errSummary;
+
       if (!RETRYABLE_STATUS.has(res.status)) {
+        metrics.totalFailures++;
+        emit({
+          attemptStartMs,
+          attemptEndMs,
+          httpStatus: res.status,
+          jsonRpcErrorCode: errInfo.jsonRpcErrorCode,
+          jsonRpcErrorMessage: errInfo.jsonRpcErrorMessage,
+          retryAfterPresent,
+          retryAfterMs,
+          retryDelayMs: null,
+          outcome: "non_retryable",
+          inFlightAtStart,
+          requestsLastSecond,
+        });
         // Non-retryable HTTP status: fail immediately, typed and explicit.
         throw new Error(
-          `RPC HTTP ${res.status} from ${endpointKind} endpoint — non-retryable status`,
+          `RPC HTTP ${res.status} from ${endpointKind} endpoint — non-retryable status` +
+            (errSummary ? ` (${errSummary})` : ""),
         );
       }
+
       if (attempts >= o.maxAttempts) {
-        throw new RpcRetryExhaustedError(endpointKind, attempts, lastHttpStatus, false);
+        metrics.totalFailures++;
+        emit({
+          attemptStartMs,
+          attemptEndMs,
+          httpStatus: res.status,
+          jsonRpcErrorCode: errInfo.jsonRpcErrorCode,
+          jsonRpcErrorMessage: errInfo.jsonRpcErrorMessage,
+          retryAfterPresent,
+          retryAfterMs,
+          retryDelayMs: null,
+          outcome: "exhausted",
+          inFlightAtStart,
+          requestsLastSecond,
+        });
+        throw new RpcRetryExhaustedError(endpointKind, attempts, lastHttpStatus, retryAfterUnhonored, errSummary);
       }
+
+      const remainingAfterAttempt = Math.max(0, deadline - attemptEndMs);
       const backoff =
         retryAfterMs !== null && retryAfterMs > 0
-          ? Math.min(retryAfterMs, Math.max(0, deadline - o.now()))
+          ? Math.min(retryAfterMs, remainingAfterAttempt)
           : backoffDelayMs(attempts, o.baseDelayMs, o.maxDelayMs, o.rng);
-      if (retryAfterMs !== null && retryAfterMs > o.deadlineMs) {
+      if (retryAfterMs !== null && retryAfterMs > remainingAfterAttempt) {
         retryAfterUnhonored = true;
       }
-      if (o.now() + backoff >= deadline) {
+      if (attemptEndMs + backoff >= deadline) {
         retryAfterUnhonored = retryAfterUnhonored || retryAfterMs !== null;
+        metrics.totalFailures++;
+        emit({
+          attemptStartMs,
+          attemptEndMs,
+          httpStatus: res.status,
+          jsonRpcErrorCode: errInfo.jsonRpcErrorCode,
+          jsonRpcErrorMessage: errInfo.jsonRpcErrorMessage,
+          retryAfterPresent,
+          retryAfterMs,
+          retryDelayMs: backoff,
+          outcome: "deadline_exceeded",
+          inFlightAtStart,
+          requestsLastSecond,
+        });
         throw new RpcDeadlineExceededError(endpointKind, o.deadlineMs);
       }
+
+      emit({
+        attemptStartMs,
+        attemptEndMs,
+        httpStatus: res.status,
+        jsonRpcErrorCode: errInfo.jsonRpcErrorCode,
+        jsonRpcErrorMessage: errInfo.jsonRpcErrorMessage,
+        retryAfterPresent,
+        retryAfterMs,
+        retryDelayMs: backoff,
+        outcome: "retry",
+        inFlightAtStart,
+        requestsLastSecond,
+      });
       await o.sleep(backoff);
       continue;
     }
@@ -306,18 +841,65 @@ export async function rpcJsonRequest(
     try {
       json = await res.json();
     } catch {
+      metrics.inFlight = Math.max(0, metrics.inFlight - 1);
+      const attemptEndMs = o.now();
       // Malformed body: retryable within budget (provider hiccup).
       lastHttpStatus = res.status;
+      lastSanitizedError = "malformed JSON response body";
       if (attempts >= o.maxAttempts) {
-        throw new RpcRetryExhaustedError(endpointKind, attempts, lastHttpStatus, false);
+        metrics.totalFailures++;
+        emit({
+          attemptStartMs,
+          attemptEndMs,
+          httpStatus: res.status,
+          jsonRpcErrorCode: null,
+          jsonRpcErrorMessage: lastSanitizedError,
+          retryAfterPresent: false,
+          retryAfterMs: null,
+          retryDelayMs: null,
+          outcome: "exhausted",
+          inFlightAtStart,
+          requestsLastSecond,
+        });
+        throw new RpcRetryExhaustedError(endpointKind, attempts, lastHttpStatus, false, lastSanitizedError);
       }
       const delay = backoffDelayMs(attempts, o.baseDelayMs, o.maxDelayMs, o.rng);
-      if (o.now() + delay >= deadline) {
+      if (attemptEndMs + delay >= deadline) {
+        metrics.totalFailures++;
+        emit({
+          attemptStartMs,
+          attemptEndMs,
+          httpStatus: res.status,
+          jsonRpcErrorCode: null,
+          jsonRpcErrorMessage: lastSanitizedError,
+          retryAfterPresent: false,
+          retryAfterMs: null,
+          retryDelayMs: delay,
+          outcome: "deadline_exceeded",
+          inFlightAtStart,
+          requestsLastSecond,
+        });
         throw new RpcDeadlineExceededError(endpointKind, o.deadlineMs);
       }
+      emit({
+        attemptStartMs,
+        attemptEndMs,
+        httpStatus: res.status,
+        jsonRpcErrorCode: null,
+        jsonRpcErrorMessage: lastSanitizedError,
+        retryAfterPresent: false,
+        retryAfterMs: null,
+        retryDelayMs: delay,
+        outcome: "retry",
+        inFlightAtStart,
+        requestsLastSecond,
+      });
       await o.sleep(delay);
       continue;
     }
+
+    metrics.inFlight = Math.max(0, metrics.inFlight - 1);
+    const attemptEndMs = o.now();
 
     // IN-BAND JSON-RPC error handling (opt-in): the HTTP exchange
     // succeeded but the body carries `{ error }`. Classification decides
@@ -331,39 +913,114 @@ export async function rpcJsonRequest(
       if (envelope.error !== undefined && envelope.error !== null) {
         const errObj = envelope.error as { code?: unknown; message?: unknown };
         const code = typeof errObj.code === "number" ? errObj.code : 0;
-        const detail = JSON.stringify(envelope.error).slice(0, 200);
+        const sanitizedDetail = sanitizeProviderText(JSON.stringify(envelope.error), rpcUrl);
         if (classifyJsonRpcError(envelope.error) === "permanent") {
-          throw new JsonRpcPermanentError(endpointKind, code, detail);
+          metrics.totalFailures++;
+          emit({
+            attemptStartMs,
+            attemptEndMs,
+            httpStatus: res.status,
+            jsonRpcErrorCode: code,
+            jsonRpcErrorMessage: sanitizedDetail,
+            retryAfterPresent: false,
+            retryAfterMs: null,
+            retryDelayMs: null,
+            outcome: "permanent_rpc_error",
+            inFlightAtStart,
+            requestsLastSecond,
+          });
+          throw new JsonRpcPermanentError(endpointKind, code, sanitizedDetail);
         }
         lastHttpStatus = res.status;
+        lastSanitizedError = `retryable JSON-RPC error (code ${code}): ${sanitizedDetail}`;
+        const retryAfterRaw = res.headers.get("retry-after");
+        const retryAfterPresent = retryAfterRaw !== null;
+        const retryAfterMs = parseRetryAfter(retryAfterRaw, attemptEndMs);
+
         if (attempts >= o.maxAttempts) {
+          metrics.totalFailures++;
+          emit({
+            attemptStartMs,
+            attemptEndMs,
+            httpStatus: res.status,
+            jsonRpcErrorCode: code,
+            jsonRpcErrorMessage: sanitizedDetail,
+            retryAfterPresent,
+            retryAfterMs,
+            retryDelayMs: null,
+            outcome: "exhausted",
+            inFlightAtStart,
+            requestsLastSecond,
+          });
           throw new RpcRetryExhaustedError(
             endpointKind,
             attempts,
             lastHttpStatus,
-            false,
-            `retryable JSON-RPC error (code ${code}): ${detail}`,
+            retryAfterUnhonored,
+            lastSanitizedError,
           );
         }
-        const retryAfterMs = parseRetryAfter(res.headers.get("retry-after"), o.now());
+        const remainingAfterAttempt = Math.max(0, deadline - attemptEndMs);
         const backoff =
           retryAfterMs !== null && retryAfterMs > 0
-            ? Math.min(retryAfterMs, Math.max(0, deadline - o.now()))
+            ? Math.min(retryAfterMs, remainingAfterAttempt)
             : backoffDelayMs(attempts, o.baseDelayMs, o.maxDelayMs, o.rng);
-        if (retryAfterMs !== null && retryAfterMs > o.deadlineMs) {
+        if (retryAfterMs !== null && retryAfterMs > remainingAfterAttempt) {
           retryAfterUnhonored = true;
         }
-        if (o.now() + backoff >= deadline) {
+        if (attemptEndMs + backoff >= deadline) {
           retryAfterUnhonored = retryAfterUnhonored || retryAfterMs !== null;
+          metrics.totalFailures++;
+          emit({
+            attemptStartMs,
+            attemptEndMs,
+            httpStatus: res.status,
+            jsonRpcErrorCode: code,
+            jsonRpcErrorMessage: sanitizedDetail,
+            retryAfterPresent,
+            retryAfterMs,
+            retryDelayMs: backoff,
+            outcome: "deadline_exceeded",
+            inFlightAtStart,
+            requestsLastSecond,
+          });
           throw new RpcDeadlineExceededError(endpointKind, o.deadlineMs);
         }
+        emit({
+          attemptStartMs,
+          attemptEndMs,
+          httpStatus: res.status,
+          jsonRpcErrorCode: code,
+          jsonRpcErrorMessage: sanitizedDetail,
+          retryAfterPresent,
+          retryAfterMs,
+          retryDelayMs: backoff,
+          outcome: "retry",
+          inFlightAtStart,
+          requestsLastSecond,
+        });
         await o.sleep(backoff);
         continue;
       }
     }
+
+    emit({
+      attemptStartMs,
+      attemptEndMs,
+      httpStatus: res.status,
+      jsonRpcErrorCode: null,
+      jsonRpcErrorMessage: null,
+      retryAfterPresent: false,
+      retryAfterMs: null,
+      retryDelayMs: null,
+      outcome: "success",
+      inFlightAtStart,
+      requestsLastSecond,
+    });
     return json;
   }
-  throw new RpcRetryExhaustedError(endpointKind, attempts, lastHttpStatus, retryAfterUnhonored);
+  metrics.totalFailures++;
+  throw new RpcRetryExhaustedError(endpointKind, attempts, lastHttpStatus, retryAfterUnhonored, lastSanitizedError);
 }
 
 // ---------------------------------------------------------------------
