@@ -394,6 +394,7 @@ export function readZipEntry(zip: Uint8Array, entryName: string, capBytes: numbe
     const method = u16le(zip, cdOffset + 10);
     const crc = u32le(zip, cdOffset + 16);
     const compressedSize = u32le(zip, cdOffset + 20);
+    const uncompressedSize = u32le(zip, cdOffset + 24);
     const nameLen = u16le(zip, cdOffset + 28);
     const extraLen = u16le(zip, cdOffset + 30);
     const commentLen = u16le(zip, cdOffset + 32);
@@ -408,13 +409,27 @@ export function readZipEntry(zip: Uint8Array, entryName: string, capBytes: numbe
       const lNameLen = u16le(zip, localOffset + 26);
       const lExtraLen = u16le(zip, localOffset + 28);
       const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+      if (uncompressedSize > capBytes) {
+        throw new ClaimsProducerHandoffError(`artifact entry declared size exceeds the ${capBytes}-byte cap`);
+      }
       const data = zip.subarray(dataStart, dataStart + compressedSize);
       let bytes: Uint8Array;
       if (method === 0) {
+        if (data.byteLength > capBytes) {
+          throw new ClaimsProducerHandoffError(`artifact entry exceeds the ${capBytes}-byte cap`);
+        }
         bytes = Uint8Array.from(data);
       } else if (method === 8) {
-        // deflate-raw decompression.
-        bytes = Uint8Array.from(inflateRawSync(Buffer.from(data)));
+        // Bounded deflate-raw decompression: prevent zip-bomb memory exhaustion.
+        try {
+          bytes = Uint8Array.from(inflateRawSync(Buffer.from(data), { maxOutputLength: capBytes }));
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | null)?.code;
+          if (code === "ERR_BUFFER_TOO_LARGE") {
+            throw new ClaimsProducerHandoffError(`artifact entry exceeds the ${capBytes}-byte cap`);
+          }
+          throw err;
+        }
       } else {
         throw new ClaimsProducerHandoffError(`artifact zip entry uses unsupported compression method ${method}`);
       }

@@ -213,6 +213,21 @@ export class GitHubClaimsReleaseStore implements ClaimsReleaseStore {
     const rel = await this.releaseByTag(tag);
     const asset = rel.assets.find((a) => a.name === name);
     if (!asset) throw new GitHubStoreError(`/repos/…/releases/tags/${tag}`, 404, `asset ${name} not present on draft`);
+    let assetOrigin: string;
+    let apiOrigin: string;
+    try {
+      assetOrigin = new URL(asset.url).origin;
+      apiOrigin = new URL(this.apiBase).origin;
+    } catch {
+      throw new GitHubStoreError(`<draft asset ${name}>`, null, "invalid asset download URL");
+    }
+    if (assetOrigin !== apiOrigin) {
+      throw new GitHubStoreError(
+        `<draft asset ${name}>`,
+        null,
+        "refusing to send authorization header to untrusted asset origin",
+      );
+    }
     const res = await this.fetchImpl(asset.url, {
       headers: {
         authorization: `Bearer ${this.token}`, // never logged
