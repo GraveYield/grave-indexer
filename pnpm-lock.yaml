@@ -8,6 +8,7 @@ overrides:
   '@solana/web3.js': 3.1.1
   '@types/node': ^24.19.2
   '@types/bn.js': ^5.1.5
+  ws: '>=8.23.0'
 
 importers:
 
@@ -798,8 +799,8 @@ packages:
   undici-types@8.12.3:
     resolution: {integrity: sha512-EXE4ydL3S76dFb27UFjNVZHTyv/TLdATj/KUe29ptdcg6qXL48J2tZ3126E5kICj5jn781OR+XlVH1N6Mz8jbA==}
 
-  ws@8.22.0:
-    resolution: {integrity: sha512-Ydggc987+RO0AnWtZ/7Wq9FtNvcrL1b/RO0ud9mWjUPgDrsAAwQSF51sm2hm1XofbU/4jkpGEsLFsZZxU+1DOg==}
+  ws@8.23.1:
+    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -1287,7 +1288,7 @@ snapshots:
       '@solana/functional': 8.5.0(typescript@5.9.3)
       '@solana/rpc-subscriptions-spec': 8.5.0(typescript@5.9.3)
       '@solana/subscribable': 8.5.0(typescript@5.9.3)
-      ws: 8.22.0
+      ws: 8.23.1
     optionalDependencies:
       typescript: 5.9.3
     transitivePeerDependencies:
@@ -1620,4 +1621,4 @@ snapshots:
 
   undici-types@8.12.3: {}
 
-  ws@8.22.0: {}
+  ws@8.23.1: {}
