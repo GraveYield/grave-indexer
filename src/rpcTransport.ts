@@ -201,14 +201,22 @@ export function extractJsonRpcMethod(body: unknown): string {
   return "unknown";
 }
 
-const URL_RE = /\b(?:https?|wss?):\/\/[^\s"'<>]+/gi;
-const BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
+// Matches arbitrary scheme URLs (http/https/ws/wss/ftp/ftps/grpc/grpcs) up to
+// whitespace or surrounding delimiter punctuation.
+const URL_RE = /\b(?:https?|wss?|ftps?|grpcs?):\/\/[^\s"'<>`()\[\]{},;]+/gi;
+// Matches protocol-relative URLs (e.g. //rpc.example.com/v1?api-key=...) when
+// preceded by start-of-string, whitespace, or opening punctuation.
+const PROTO_REL_URL_RE = /(^|[\s"'`(\[{<])\/\/[A-Za-z0-9._~:-]+(?:\/[^\s"'<>`()\[\]{},;]*)?/g;
+// Matches HTTP auth schemes (Bearer / Basic) and credential-bearing headers/params
+// in plain (`=`, `:`) or percent-encoded (`%3D`) forms.
+const AUTH_SCHEME_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi;
 const HEADER_OR_PARAM_SECRET_RE =
-  /\b(authorization|x-api-key|api[-_]?key|access[-_]?token|token|secret)\s*([:=])\s*([^\s,"';&}]+)/gi;
+  /\b(proxy-authorization|authorization|x-api-key|api[-_]?key|access[-_]?token|auth[-_]?token|token|secret|password|passwd|pwd|jwt)\s*([:=]|%3d)\s*(?:(?:Bearer|Basic)\s+)?(?:(?!%26)[^\s,"';&)\]}<>])+/gi;
 
 /**
- * Sanitize and truncate provider error text so URLs, query-string keys,
- * authorization headers, and credentials can never leak into logs or errors.
+ * Sanitize and truncate provider error text so arbitrary URLs, endpoint paths,
+ * query-string keys, authorization headers, encoded parameters, and embedded
+ * credentials cannot leak into logs, telemetry, or thrown errors.
  */
 export function sanitizeProviderText(
   raw: string,
@@ -220,12 +228,26 @@ export function sanitizeProviderText(
     out = out.split(rpcUrl).join("[REDACTED_URL]");
     try {
       const parsed = new URL(rpcUrl);
+      const originAndPath = `${parsed.origin}${parsed.pathname}`;
+      if (originAndPath.length > 0) {
+        out = out.split(originAndPath).join("[REDACTED_URL]");
+      }
       if (parsed.search) {
         out = out.split(parsed.search).join("[REDACTED_QUERY]");
+      }
+      if (parsed.username && parsed.username.length >= 3) {
+        out = out.split(parsed.username).join("[REDACTED_CREDENTIAL]");
+      }
+      if (parsed.password && parsed.password.length >= 3) {
+        out = out.split(parsed.password).join("[REDACTED_CREDENTIAL]");
       }
       for (const [, val] of parsed.searchParams.entries()) {
         if (val.length >= 4) {
           out = out.split(val).join("[REDACTED_CREDENTIAL]");
+          const encoded = encodeURIComponent(val);
+          if (encoded !== val) {
+            out = out.split(encoded).join("[REDACTED_CREDENTIAL]");
+          }
         }
       }
     } catch {
@@ -233,7 +255,8 @@ export function sanitizeProviderText(
     }
   }
   out = out.replace(URL_RE, "[REDACTED_URL]");
-  out = out.replace(BEARER_RE, "Bearer [REDACTED_CREDENTIAL]");
+  out = out.replace(PROTO_REL_URL_RE, "$1[REDACTED_URL]");
+  out = out.replace(AUTH_SCHEME_RE, "$1 [REDACTED_CREDENTIAL]");
   out = out.replace(HEADER_OR_PARAM_SECRET_RE, "$1$2[REDACTED_CREDENTIAL]");
   out = out.replace(/[\r\n\t\x00-\x1f\x7f]+/g, " ").trim();
   if (out.length > maxChars) {

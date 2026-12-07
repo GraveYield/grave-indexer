@@ -879,22 +879,73 @@ describe("rpcTransport — Helius retry-policy alignment", () => {
 });
 
 describe("rpcTransport — credential-safe telemetry & bounded counters", () => {
-  test("sanitizes URLs, API keys, auth headers, and truncates long provider error messages", () => {
+  test("sanitizes configured and arbitrary URLs, API keys, auth headers, and truncates long provider error messages", () => {
     const rpcUrl = "https://mainnet.helius-rpc.com/?api-key=TOP_SECRET_9999&cluster=mainnet";
     const noisy =
-      `Upstream https://mainnet.helius-rpc.com/?api-key=TOP_SECRET_9999 rejected ` +
+      `Upstream ${rpcUrl} rejected ` +
       `Authorization: Bearer eyJhbGciOi.payload.sig x-api-key=ANOTHER_SECRET ` +
       `with ${"x".repeat(300)}`;
     const clean = sanitizeProviderText(noisy, rpcUrl);
 
-    assert.ok(!clean.includes("TOP_SECRET_9999"));
-    assert.ok(!clean.includes("eyJhbGciOi"));
-    assert.ok(!clean.includes("ANOTHER_SECRET"));
-    assert.ok(!clean.includes("https://mainnet.helius-rpc.com"));
+    assert.equal(clean.includes("TOP_SECRET_9999"), false);
+    assert.equal(clean.includes("eyJhbGciOi"), false);
+    assert.equal(clean.includes("ANOTHER_SECRET"), false);
+    assert.doesNotMatch(clean, /https?:\/\/|wss?:\/\/|helius-rpc\.com/i);
     assert.ok(clean.includes("[REDACTED_URL]"));
     assert.ok(clean.includes("[REDACTED_CREDENTIAL]"));
     assert.ok(clean.length <= 160);
     assert.ok(clean.endsWith("..."));
+  });
+
+  test("sanitizes arbitrary third-party URLs, alternate schemes, userinfo, encoded params, and punctuation boundaries", () => {
+    const rpcUrl = "https://configured.example.invalid/?api-key=CFG_KEY_1234";
+    const msg =
+      "failed via (http://user:pass@other.example.net:8899/v1?token=ABC123), " +
+      "[wss://stream.example.org/ws?secret=XYZ789]; " +
+      "mirror //cdn.example.io/rpc?api-key=MIRROR_KEY " +
+      "encoded api-key%3DENCODED_999%26foo%3Dbar " +
+      "Authorization: Basic dXNlcjpwYXNz";
+    const clean = sanitizeProviderText(msg, rpcUrl, 500);
+
+    assert.doesNotMatch(clean, /other\.example\.net|stream\.example\.org|cdn\.example\.io/i);
+    assert.doesNotMatch(clean, /https?:\/\/|wss?:\/\/|\/\/cdn/i);
+    assert.equal(clean.includes("user:pass"), false);
+    assert.equal(clean.includes("ABC123"), false);
+    assert.equal(clean.includes("XYZ789"), false);
+    assert.equal(clean.includes("MIRROR_KEY"), false);
+    assert.equal(clean.includes("ENCODED_999"), false);
+    assert.equal(clean.includes("dXNlcjpwYXNz"), false);
+    // Punctuation boundaries preserved around redacted URLs
+    assert.ok(clean.includes("([REDACTED_URL]),"));
+    assert.ok(clean.includes("[[REDACTED_URL]];"));
+    assert.ok(clean.includes("[REDACTED_CREDENTIAL]"));
+  });
+
+  test("preserves non-sensitive provider error code/message while bounding large non-2xx bodies", async () => {
+    const events: RpcAttemptTelemetry[] = [];
+    const hugeBody = JSON.stringify({
+      jsonrpc: "2.0",
+      error: { code: -32005, message: "Too many requests" },
+      padding: "A".repeat(20_000),
+    });
+    await assert.rejects(
+      rpcJsonRequest(
+        "https://mainnet.helius-rpc.com/?api-key=BOUNDED_SECRET",
+        { jsonrpc: "2.0", id: 1, method: "getProgramAccounts" },
+        {
+          ...T,
+          maxAttempts: 1,
+          onTelemetry: (e) => events.push(e),
+          fetchImpl: (async () => res(429, hugeBody)) as typeof fetch,
+        },
+      ),
+      (err: unknown) => err instanceof RpcRetryExhaustedError && err.lastHttpStatus === 429,
+    );
+    assert.equal(events.length, 1);
+    assert.equal(events[0]!.httpStatus, 429);
+    assert.ok(events[0]!.jsonRpcErrorMessage !== null);
+    assert.ok(events[0]!.jsonRpcErrorMessage!.length <= 160);
+    assert.equal(events[0]!.jsonRpcErrorMessage!.includes("BOUNDED_SECRET"), false);
   });
 
   test("extractJsonRpcMethod handles single, batch, and unknown bodies", () => {
