@@ -52,10 +52,20 @@ export function accountFingerprint(address: PublicKey, data: Uint8Array): string
   return hasher.digest("hex");
 }
 
+const PUBLIC_RPC_HOSTNAMES = new Set([
+  "api.mainnet-beta.solana.com",
+  "api.devnet.solana.com",
+]);
+
 /** Classify an RPC endpoint for provenance WITHOUT retaining the URL. */
 export function endpointKindFor(rpcUrl: string): EndpointKind {
-  if (rpcUrl.includes("api.mainnet-beta.solana.com") || rpcUrl.includes("api.devnet.solana.com")) {
-    return "public-rpc";
+  try {
+    const { hostname } = new URL(rpcUrl);
+    if (PUBLIC_RPC_HOSTNAMES.has(hostname.toLowerCase())) {
+      return "public-rpc";
+    }
+  } catch {
+    /* unparseable URL cannot match a public cluster hostname */
   }
   return "private-rpc";
 }
