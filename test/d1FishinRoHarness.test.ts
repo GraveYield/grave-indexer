@@ -421,4 +421,36 @@ describe("D-1-FISHIN-RO-001 Read-Only Verification Harness (offline)", () => {
       rmSync(out, { recursive: true, force: true });
     }
   });
+
+  // 22. Architecture boundary metadata & C4 strict > 1_000 raw default boundary (ADV-DS-04 parity)
+  test("22. summary stamps normalized architecture scope and enforces strict > 1_000 raw C4 default boundary", async () => {
+    const out = tempOutDir();
+    const state = mock.createDefaultMockState(NOW_SEC);
+    // Supply exactly equal to 1_000 raw must fail C4 under strict '>' (PROTOCOL_SPEC.md:362-364)
+    state.lpSupply.amount = "1000";
+    state.lpMintAcct.data.parsed.info.supply = "1000";
+    state.lpHolders = [
+      mock.buildMockTokenAccount({
+        pubkey: mock.MOCK_HOLDER_1_ATA,
+        authority: mock.MOCK_HOLDER_1_OWNER,
+        mint: harness.D1_CONSTANTS.EXPECTED_LP_MINT,
+        amount: "1000",
+      }),
+    ];
+    const srv = await mock.startMockRpcServer(state);
+    try {
+      const res = await harness.runD1Verification({ mockMode: true, env: { MOCK_RPC_URL: srv.url }, outDir: out, nowUnixSeconds: NOW_SEC });
+      assert.equal(res.summary.architecture.chainId, "solana:mainnet-beta");
+      assert.equal(res.summary.architecture.protocolAdapter, "raydium-amm-v4");
+      assert.equal(res.summary.architecture.lockerAdapter, "uncx-raydium-v4");
+      assert.equal(res.summary.architecture.eligibilityProfile, "solana-m1-v1");
+      assert.equal(res.summary.metrics.lpSupplyReconciled, true);
+      assert.equal(res.summary.metrics.c4NotFullyBurned, true);
+      assert.equal(res.summary.metrics.c4Exceeds1000Raw, false);
+      assert.equal(res.summary.criteria.C4_lp_supply, "BLOCKED");
+    } finally {
+      await srv.close();
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
 });

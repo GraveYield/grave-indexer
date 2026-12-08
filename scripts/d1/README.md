@@ -31,7 +31,13 @@ All pinned layouts, offsets, discriminators, and seeds in `d1_fishin_ro_001.mjs`
 | SPL Token account size & mint filter | `165` B, `mint@0`, SPL Token `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA` | `programs/grave-scanner/src/adapters/raydium_v4.rs:39, 46, 65` |
 | UNCX locker program, discriminator, size, seeds & offsets | `GsSCS3vPWrtJ5Y9aEVVT65fmrex5P5RGHXdZvsdbWgfo`; disc `49e490f19a2c5dee`; size `146`; seeds `"uncx_locker"` & `"global_lp_tracker"`; `amm_id@9`, `lp_mint@41`, `lock_global_id@73`, `current_locked_amount@106`, `lock_owner@114` | `programs/grave-scanner/src/adapters/locker.rs:75–115` & `snapshotter/src/locked.rs:42–83` |
 | ORACLE-001 vs. Pyth discrepancy | Zero Pyth integration in code; on-chain C2 uses 168-byte Ed25519 launch-price attestation (`LaunchPrice` PDA) | `programs/grave-scanner/src/instructions/record_launch_price.rs:6–14` & `docs/ops/pyth-oracle-integration.md` |
+| C4 LP burn dust threshold | `lp_supply > lp_burn_dust_threshold` (strict `>`, default `1_000` raw, governance-configurable) | `docs/PROTOCOL_SPEC.md:362–364`, `docs/M1_EXECUTION_SPEC.md:64`, `programs/grave-scanner/src/constants.rs:29–34`, `programs/grave-scanner/src/criteria.rs:144–148, 522–537` |
 | `gy.sink-ledger.v1` schema & D-04-D boundary | Exact fields (`schema_version=1`, `ledger_id`, `pool_address`, `amm_program_id`, `lp_mint`, `entries[]`); empty ledger valid only with enumeration + screening; approval authenticity is external | `snapshotter/src/sink_ledger.rs:24–235` & `snapshotter/src/builder.rs:205–301` |
+
+
+## Architectural Boundary
+
+This harness is **strictly scoped** to one candidate (`FISHIN/WSOL`), one chain (`solana:mainnet-beta`), one protocol adapter (`raydium-amm-v4`), one locker adapter (`uncx-raydium-v4`), and one eligibility policy profile (`solana-m1-v1`). Constants are explicitly separated into `SOLANA_MAINNET_CHAIN`, `RAYDIUM_V4_PROTOCOL`, `UNCX_RAYDIUM_V4_LOCKER`, `SOLANA_M1_POLICY_PROFILE`, and `FISHIN_WSOL_CANDIDATE`, and `00_summary.json` records these identifiers under `architecture`. Unsupported Solana protocols/versions (Raydium V1/V2/V3/CLMM/CPMM, Orca, Meteora, PumpSwap) fail closed at the pool-owner and layout gate and are never interpreted as Raydium AMM V4.
 
 ## Local Offline Testing (Zero Mainnet RPC)
 

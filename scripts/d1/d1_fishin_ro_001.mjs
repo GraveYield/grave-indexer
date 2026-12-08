@@ -23,23 +23,25 @@ import { PublicKey } from "@solana/web3.js";
 // Source-pinned constants (GraveYield/graveyield-protocol)
 // ============================================================================
 
-export const D1_CONSTANTS = Object.freeze({
-  AUTH_ID: "D-1-FISHIN-RO-001",
+// Layer B — Chain-specific constants (Solana Mainnet-Beta only)
+export const SOLANA_MAINNET_CHAIN = Object.freeze({
+  CHAIN_ID: "solana:mainnet-beta",
   COMMITMENT: "finalized",
   // scripts/devnet/test/deploy_gate.test.mjs:1093
-  MAINNET_GENESIS_HASH: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
-  // Candidate identity (D-1-FISHIN-RO-001 §2)
-  POOL_ADDRESS: "B8XWXwV9gdt1VtCKEHW8TiwcVr6484z85dAajHUN28tP",
-  // programs/grave-vault/src/constants.rs:87,92-93
-  RAYDIUM_V4_PROGRAM_ID: "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8",
-  RAYDIUM_V4_AMM_AUTHORITY: "5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1",
-  EXPECTED_BASE_MINT: "CwoUyDERehjuMVuPQdWFLrYKXahFWDxeoJC2gxNjtW1Z",
-  EXPECTED_QUOTE_MINT: "So11111111111111111111111111111111111111112",
-  EXPECTED_LP_MINT: "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB",
+  GENESIS_HASH: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+  WSOL_MINT: "So11111111111111111111111111111111111111112",
   SPL_TOKEN_PROGRAM_ID: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
-  // programs/grave-scanner/src/adapters/raydium_v4.rs:43,46,57-61
-  AMM_INFO_SIZE: 752,
   TOKEN_ACCOUNT_SIZE: 165,
+});
+
+// Layer C — Protocol-adapter constants (Raydium AMM V4 only; NOT universal)
+export const RAYDIUM_V4_PROTOCOL = Object.freeze({
+  ADAPTER_ID: "raydium-amm-v4",
+  // programs/grave-vault/src/constants.rs:87,92-93
+  PROGRAM_ID: "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8",
+  AMM_AUTHORITY: "5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1",
+  // programs/grave-scanner/src/adapters/raydium_v4.rs:43,57-61
+  AMM_INFO_SIZE: 752,
   AMM_OFFSETS: Object.freeze({
     COIN_VAULT: 336,
     PC_VAULT: 368,
@@ -47,24 +49,70 @@ export const D1_CONSTANTS = Object.freeze({
     PC_VAULT_MINT: 432,
     LP_MINT: 464,
   }),
+});
+
+// Layer C (Locker) — UNCX Raydium V4 locker constants (ratified UNCX-only boundary)
+export const UNCX_RAYDIUM_V4_LOCKER = Object.freeze({
+  ADAPTER_ID: "uncx-raydium-v4",
   // programs/grave-scanner/src/adapters/locker.rs:75-115 & snapshotter/src/locked.rs:42-83
-  UNCX_PROGRAM_ID: "GsSCS3vPWrtJ5Y9aEVVT65fmrex5P5RGHXdZvsdbWgfo",
-  UNCX_TOKEN_LOCK_DISC: Uint8Array.from([0x49, 0xe4, 0x90, 0xf1, 0x9a, 0x2c, 0x5d, 0xee]),
-  UNCX_TOKEN_LOCK_SEED: "uncx_locker",
-  UNCX_MARKER_SEED: "global_lp_tracker",
-  UNCX_TOKEN_LOCK_SIZE: 146,
-  UNCX_OFFSETS: Object.freeze({
+  PROGRAM_ID: "GsSCS3vPWrtJ5Y9aEVVT65fmrex5P5RGHXdZvsdbWgfo",
+  TOKEN_LOCK_DISC: Uint8Array.from([0x49, 0xe4, 0x90, 0xf1, 0x9a, 0x2c, 0x5d, 0xee]),
+  TOKEN_LOCK_SEED: "uncx_locker",
+  MARKER_SEED: "global_lp_tracker",
+  TOKEN_LOCK_SIZE: 146,
+  OFFSETS: Object.freeze({
     AMM_ID: 9,
     LP_MINT: 41,
     LOCK_GLOBAL_ID: 73,
     CURRENT_LOCKED_AMOUNT: 106,
     LOCK_OWNER: 114,
   }),
-  // Eligibility thresholds (docs/M1_EXECUTION_SPEC.md)
+});
+
+// Layer D — Eligibility policy profile (Solana M1 v1; not assumed transferable to other chains)
+export const SOLANA_M1_POLICY_PROFILE = Object.freeze({
+  PROFILE_ID: "solana-m1-v1",
+  // docs/PROTOCOL_SPEC.md:362-364, docs/M1_EXECUTION_SPEC.md:64, programs/grave-scanner/src/constants.rs:34
   C1_MIN_INACTIVITY_SECONDS: 7_776_000,
   C3_MIN_RAW_WSOL: 500_000_000n,
-  C4_IMPL_DUST_THRESHOLD_RAW: 1_000n,
+  C4_DEFAULT_BURN_DUST_THRESHOLD_RAW: 1_000n,
+});
+
+// Candidate-specific binding (D-1-FISHIN-RO-001 §2)
+export const FISHIN_WSOL_CANDIDATE = Object.freeze({
+  AUTH_ID: "D-1-FISHIN-RO-001",
+  POOL_ADDRESS: "B8XWXwV9gdt1VtCKEHW8TiwcVr6484z85dAajHUN28tP",
+  EXPECTED_BASE_MINT: "CwoUyDERehjuMVuPQdWFLrYKXahFWDxeoJC2gxNjtW1Z",
+  EXPECTED_QUOTE_MINT: SOLANA_MAINNET_CHAIN.WSOL_MINT,
+  EXPECTED_LP_MINT: "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB",
   OWNER_TREASURY_NOT_SINK: "HnrUCi2R1kgCa68ZvTKzxQeaX3b9MAyTnYXoqQdxHE5f",
+});
+
+// Backwards-compatible composed view for callers/tests
+export const D1_CONSTANTS = Object.freeze({
+  AUTH_ID: FISHIN_WSOL_CANDIDATE.AUTH_ID,
+  COMMITMENT: SOLANA_MAINNET_CHAIN.COMMITMENT,
+  MAINNET_GENESIS_HASH: SOLANA_MAINNET_CHAIN.GENESIS_HASH,
+  POOL_ADDRESS: FISHIN_WSOL_CANDIDATE.POOL_ADDRESS,
+  RAYDIUM_V4_PROGRAM_ID: RAYDIUM_V4_PROTOCOL.PROGRAM_ID,
+  RAYDIUM_V4_AMM_AUTHORITY: RAYDIUM_V4_PROTOCOL.AMM_AUTHORITY,
+  EXPECTED_BASE_MINT: FISHIN_WSOL_CANDIDATE.EXPECTED_BASE_MINT,
+  EXPECTED_QUOTE_MINT: FISHIN_WSOL_CANDIDATE.EXPECTED_QUOTE_MINT,
+  EXPECTED_LP_MINT: FISHIN_WSOL_CANDIDATE.EXPECTED_LP_MINT,
+  SPL_TOKEN_PROGRAM_ID: SOLANA_MAINNET_CHAIN.SPL_TOKEN_PROGRAM_ID,
+  AMM_INFO_SIZE: RAYDIUM_V4_PROTOCOL.AMM_INFO_SIZE,
+  TOKEN_ACCOUNT_SIZE: SOLANA_MAINNET_CHAIN.TOKEN_ACCOUNT_SIZE,
+  AMM_OFFSETS: RAYDIUM_V4_PROTOCOL.AMM_OFFSETS,
+  UNCX_PROGRAM_ID: UNCX_RAYDIUM_V4_LOCKER.PROGRAM_ID,
+  UNCX_TOKEN_LOCK_DISC: UNCX_RAYDIUM_V4_LOCKER.TOKEN_LOCK_DISC,
+  UNCX_TOKEN_LOCK_SEED: UNCX_RAYDIUM_V4_LOCKER.TOKEN_LOCK_SEED,
+  UNCX_MARKER_SEED: UNCX_RAYDIUM_V4_LOCKER.MARKER_SEED,
+  UNCX_TOKEN_LOCK_SIZE: UNCX_RAYDIUM_V4_LOCKER.TOKEN_LOCK_SIZE,
+  UNCX_OFFSETS: UNCX_RAYDIUM_V4_LOCKER.OFFSETS,
+  C1_MIN_INACTIVITY_SECONDS: SOLANA_M1_POLICY_PROFILE.C1_MIN_INACTIVITY_SECONDS,
+  C3_MIN_RAW_WSOL: SOLANA_M1_POLICY_PROFILE.C3_MIN_RAW_WSOL,
+  C4_DEFAULT_BURN_DUST_THRESHOLD_RAW: SOLANA_M1_POLICY_PROFILE.C4_DEFAULT_BURN_DUST_THRESHOLD_RAW,
+  OWNER_TREASURY_NOT_SINK: FISHIN_WSOL_CANDIDATE.OWNER_TREASURY_NOT_SINK,
 });
 
 export const ALLOWED_RPC_METHODS = new Set([
@@ -613,8 +661,10 @@ export async function runD1Verification({
   const enumeratedSum = holders.reduce((acc, h) => acc + BigInt(h.raw_balance), 0n);
   const supplyReconciled = enumerationComplete && lpSupplyRaw !== null && enumeratedSum === lpSupplyRaw;
   const c4NotFullyBurned = lpSupplyRaw !== null && lpSupplyRaw > 0n;
-  const c4Gt1000Raw = lpSupplyRaw !== null && lpSupplyRaw > D1_CONSTANTS.C4_IMPL_DUST_THRESHOLD_RAW;
-  const c4Status = lpMintOwnerOk && supplyReconciled && c4NotFullyBurned ? "VERIFIED" : "BLOCKED";
+  const c4Gt1000Raw = lpSupplyRaw !== null && lpSupplyRaw > D1_CONSTANTS.C4_DEFAULT_BURN_DUST_THRESHOLD_RAW;
+  // Governing default per docs/PROTOCOL_SPEC.md:362-364, docs/M1_EXECUTION_SPEC.md:64,
+  // and programs/grave-scanner/src/criteria.rs:148 (strict > lp_burn_dust_threshold, default 1_000 raw).
+  const c4Status = lpMintOwnerOk && supplyReconciled && c4Gt1000Raw ? "VERIFIED" : "BLOCKED";
 
   writeJson("03_lp_mint_and_holders.json", {
     lpMintAcct,
@@ -628,8 +678,10 @@ export async function runD1Verification({
     supplyReconciled,
     c4SpecNote: {
       notFullyBurned: c4NotFullyBurned,
-      exceedsImpl1000RawThreshold: c4Gt1000Raw,
-      discrepancy: "Summary text states 'not fully burned' (>0 raw); grave-scanner implementation enforces >1,000 raw units. Both are reported separately without altering protocol logic.",
+      exceedsDefault1000RawThreshold: c4Gt1000Raw,
+      governingDefaultThresholdRaw: D1_CONSTANTS.C4_DEFAULT_BURN_DUST_THRESHOLD_RAW,
+      governanceConfigurable: true,
+      note: "docs/PROTOCOL_SPEC.md:362-364, docs/M1_EXECUTION_SPEC.md:64, and programs/grave-scanner/src/constants.rs:34 pin DEFAULT_LP_BURN_DUST_THRESHOLD = 1_000 raw (strict >), configurable via ProtocolConfig.lp_burn_dust_threshold.",
     },
     status: c4Status,
     holders,
@@ -926,6 +978,14 @@ export async function runD1Verification({
 
   // 0. Final Summary (no self-hash; hashed externally into SHA256SUMS.txt)
   const summary = {
+    architecture: {
+      schemaVersion: "gy.d1-evidence-summary.v1",
+      chainId: SOLANA_MAINNET_CHAIN.CHAIN_ID,
+      protocolAdapter: RAYDIUM_V4_PROTOCOL.ADAPTER_ID,
+      lockerAdapter: UNCX_RAYDIUM_V4_LOCKER.ADAPTER_ID,
+      eligibilityProfile: SOLANA_M1_POLICY_PROFILE.PROFILE_ID,
+      scopeNotice: "Candidate-specific Raydium AMM V4 harness; does not define universal GraveYield pool or chain boundaries.",
+    },
     authorization: gate.authorization,
     mode: gate.mode,
     capturedAtUtc: new Date(nowUnixSeconds * 1000).toISOString(),
