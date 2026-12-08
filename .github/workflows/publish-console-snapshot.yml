@@ -414,7 +414,7 @@ jobs:
           node --import tsx/esm src/cli.ts verify-snapshot \
             data/console-snapshot.json data/console-snapshot-provenance.json
       - name: Upload staged publication bundle
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact v7.0.2
         with:
           name: snapshot-publication-bundle
           path: |
@@ -482,7 +482,7 @@ jobs:
         # plain node — never repository source, never a dependency tree.
         run: pnpm run bundle:release-ops
       - name: Upload the release-ops bundle for the read-only gate jobs
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact v7.0.2
         with:
           name: release-ops-cli
           path: dist/release-ops.mjs
