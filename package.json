@@ -22,6 +22,7 @@
     "typecheck": "pnpm run build:sdk && tsc -p tsconfig.typecheck.json --noEmit",
     "test": "pnpm run build:sdk && node --test --import tsx/esm --test-reporter=spec --test-name-pattern='.*' 'test/**/*.test.ts'",
     "test:offline": "pnpm run build:sdk && node --test --import tsx/esm --test-reporter=spec 'test/*.test.ts'",
+    "test:d1": "node --test --import tsx/esm --test-reporter=spec test/d1FishinRoHarness.test.ts",
     "smoke:devnet": "node --test --import tsx/esm --test-reporter=spec --test-name-pattern='devnet' 'test/devnetSmoke.test.ts'",
     "collect": "tsx src/cli.ts collect",
     "verify-path": "tsx src/cli.ts verify-path",
