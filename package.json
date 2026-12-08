@@ -38,7 +38,7 @@
     "tweetnacl": "^1.0.3"
   },
   "devDependencies": {
-    "@types/node": "^24.19.2",
+    "@types/node": "^26.6.11",
     "esbuild": "^0.28.2",
     "tsx": "^4.19.0",
     "typescript": "^5.6.0"
@@ -46,7 +46,7 @@
   "pnpm": {
     "overrides": {
       "@solana/web3.js": "3.1.1",
-      "@types/node": "^24.19.2",
+      "@types/node": "^26.6.11",
       "@types/bn.js": "^5.1.5",
       "ws": ">=8.23.0"
     }
