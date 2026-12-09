@@ -45,16 +45,31 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           BRANCH="chore/update-graphify-graph"
+          TMP_DIR="$(mktemp -d)"
+          cp graphify-out/GRAPH_REPORT.md graphify-out/graph.json "$TMP_DIR/"
+          rm -rf graphify-out
+
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git checkout -B "$BRANCH"
+
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+            git fetch origin "$BRANCH"
+            git checkout -B "$BRANCH" "origin/$BRANCH"
+          else
+            git checkout -b "$BRANCH"
+          fi
+
+          mkdir -p graphify-out
+          cp "$TMP_DIR/GRAPH_REPORT.md" "$TMP_DIR/graph.json" graphify-out/
+          rm -rf "$TMP_DIR"
+
           git add -f graphify-out/GRAPH_REPORT.md graphify-out/graph.json
           if git diff --cached --quiet; then
             echo "No graph changes to commit."
             exit 0
           fi
           git commit -m "chore: update graphify knowledge graph"
-          git push --force origin "$BRANCH"
+          git push origin "$BRANCH"
           if ! gh pr list --head "$BRANCH" --state open --json number --jq 'length' | grep -q '^[1-9]'; then
             if ! gh pr create \
               --base main \
