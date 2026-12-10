@@ -65,6 +65,10 @@ interface MockState {
    *  sysvar fetch on — the divergent-snapshot discriminator. */
   divergentSecondSnapshot: MockAccount | null;
   getBlockCalls: number;
+  /** Slot returned by mock getSlot() (defaults to 1_000_000). */
+  getSlotValue: number;
+  /** Ordered log of RPC method calls relevant to snapshot/slot ordering. */
+  callOrder: string[];
 }
 
 /**
@@ -104,6 +108,7 @@ function mockRpc(state: MockState): Connection {
   return {
     async getAccountInfo(addr: PublicKey) {
       if (addr.equals(SYSVAR_SLOT_HASHES_PUBKEY)) {
+        state.callOrder.push("getSlotHashes");
         state.slotHashFetches++;
         if (state.slotHashesError) throw state.slotHashesError;
         if (state.slotHashFetches >= 2 && state.divergentSecondSnapshot) {
@@ -121,7 +126,8 @@ function mockRpc(state: MockState): Connection {
       throw new Error("airdrop refused: tests must not mutate external state");
     },
     async getSlot() {
-      return 1_000_000;
+      state.callOrder.push("getSlot");
+      return state.getSlotValue;
     },
     async getBlock() {
       state.getBlockCalls++;
@@ -138,6 +144,8 @@ function freshState(opts: { slotHashes?: MockAccount | null } = {}): MockState {
     slotHashesError: null,
     divergentSecondSnapshot: null,
     getBlockCalls: 0,
+    getSlotValue: 1_000_000,
+    callOrder: [],
   };
 }
 
@@ -373,5 +381,42 @@ describe("initial snapshot-failure classification (PR #7 Finding 2)", () => {
     }
     assert.equal(report.allPass, false, "the smoke run fails loudly on an RPC outage");
     assert.equal(state.getBlockCalls, 0, "an RPC outage never falls back to getBlock");
+  });
+});
+
+describe("slot-skew resilience between SlotHashes snapshot and getSlot()", () => {
+  test("lagging getSlot() behind SlotHashes newest entry does not trip ATTESTATION_SLOT on slot-hash-mismatch or replayed-evidence", async () => {
+    const state = freshState();
+    // Simulate a 1-slot load-balancer skew: SlotHashes newest entry is 1_000_000
+    // while getSlot() answers 999_999 (exact shape of devnet CI failure).
+    state.getSlotValue = 999_999;
+    const oracle = await fixedOracleSigner();
+    installReadyWorld(state, oracle.publicKey);
+
+    const rpc = mockRpc(state);
+    const report = await runEvidencePathVerification({
+      ...RUN_OPTS_BASE,
+      connection: rpc,
+      oracle,
+    });
+
+    assert.equal(state.slotHashFetches, 1, "still fetches SlotHashes exactly once");
+    assert.deepEqual(
+      state.callOrder,
+      ["getSlotHashes", "getSlot"],
+      "SlotHashes snapshot must be fetched before getSlot()",
+    );
+
+    const verifierCases = report.cases.filter((c) => c.layer === "verifier-live");
+    assert.equal(verifierCases.length, 6);
+    assert.ok(
+      verifierCases.every((c) => c.pass && !c.skipped),
+      `all verifier cases must pass under 1-slot RPC skew: ${JSON.stringify(verifierCases.filter((c) => !c.pass), null, 1)}`,
+    );
+    const mismatch = verifierCases.find((c) => c.caseId === "slot-hash-mismatch")!;
+    assert.equal(mismatch.observed.failedCheck, "ATTESTATION_SLOT_HASH");
+    const replay = verifierCases.find((c) => c.caseId === "replayed-evidence")!;
+    assert.equal(replay.observed.failedCheck, "ATTESTATION_REPLAY");
+    assert.equal(report.allPass, true);
   });
 });
