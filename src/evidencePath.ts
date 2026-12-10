@@ -476,8 +476,6 @@ async function runVerifierLevelCases(ctx: {
   const reports: EvidencePathCaseReport[] = [];
   const journal = new ReplayJournal(null); // in-memory journal for the run
 
-  const nowSlot = Number(await connection.getSlot());
-
   // Canonical slot-hash resolution: ONE validated SlotHashes sysvar
   // snapshot fetched EXACTLY ONCE per verifier-level run — the same
   // single-parser SDK reader the issuers use (`fetchSlotHashesSnapshot`).
@@ -609,6 +607,16 @@ async function runVerifierLevelCases(ctx: {
   }
   const issuedSlot = recent.slot;
   const slotHash: Uint8Array = recent.hash;
+
+  // Read nowSlot AFTER the SlotHashes snapshot so normal slot advancement
+  // between the two RPC calls cannot leave nowSlot < issuedSlot, and floor
+  // at issuedSlot so a load-balanced RPC node lagging 1+ slots behind the
+  // node that served the validated SlotHashes sysvar cannot cause
+  // ATTESTATION_SLOT to trip before ATTESTATION_SLOT_HASH / ATTESTATION_REPLAY.
+  // Because `issuedSlot` was just observed in the canonical SlotHashes sysvar,
+  // the chain tip is provably >= issuedSlot; verifyEvidenceBundle itself
+  // stays strictly fail-closed on `0 < issued_slot <= now_slot`.
+  const nowSlot = Math.max(Number(await connection.getSlot()), issuedSlot);
 
   const poolAddress = synthAddress(0xa1); // synthetic pool for the report run
   const ammProgramId = new PublicKey("675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8");
