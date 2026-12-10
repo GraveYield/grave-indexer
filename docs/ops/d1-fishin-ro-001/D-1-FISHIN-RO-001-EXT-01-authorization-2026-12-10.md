@@ -6,7 +6,7 @@
 - **Parent authorization:** `D-1-FISHIN-RO-001`
 - **Merged reference:** `GraveYield/grave-indexer` PR #35 — PR head commit `fb8d4864cfb9d4ade116728fe937d95050882e9a`, merge commit `6bf8f3d430a0faac4ae8ab8b6c91d614a25d496c` (`docs/ops/d1-fishin-ro-001/rpc-endpoint-verification-2026-12-10.md`)
 - **Owner decision:** `APPROVED` (10 December 2026)
-- **Execution readiness:** `PENDING OPERATOR & EXECUTION WINDOW DESIGNATION` (administrative details not yet supplied; do not execute under this documentation record)
+- **Execution status:** `SCHEDULED — NOT YET EXECUTED` (owner-approved operator `sethoshi18`, controlled Termux workspace, and one-hour window **December 14, 2026, 08:00–09:00 UTC / 16:00–17:00 PHT**; no EXT-01 RPC execution has been initiated as of this documentation update)
 - **Commitment:** `finalized`
 - **Authorized endpoint:** Existing Helius primary endpoint (`SNAPSHOTTER_RPC_URL` — secret-managed reference only; no URL or credential change)
 - **Secondary endpoint (unchanged):** Alchemy (`GY_REVALIDATION_RPC_URL`) remains the designated secondary endpoint; **no additional RPC methods, no Alchemy enumeration, no provider switch, and no plan upgrade are proposed or authorized** under this extension.
@@ -23,13 +23,16 @@
 | **Approval Date** | 2026-12-10 (10 December 2026) |
 | **Approval Reference** | Owner's explicit approval in the governing governance conversation (10 December 2026) |
 | **Approved Provider / Endpoint Ref** | Helius primary endpoint (`SNAPSHOTTER_RPC_URL` — non-secret reference only) |
-| **Approved Operator** | **PENDING OWNER DESIGNATION** (not supplied; must not be invented) |
-| **Execution Window / Expiration** | **PENDING OWNER DESIGNATION** (not supplied; must not be invented) |
+| **Approved Operator** | `sethoshi18` (owner-designated on 10 December 2026) |
+| **Execution Environment** | Owner-controlled Termux workspace (Gemini may prepare and review commands and outputs, but must not independently initiate Mainnet RPC requests) |
+| **Execution Date** | December 14, 2026 |
+| **Execution Window / Expiration** | **08:00–09:00 UTC** (**16:00–17:00 PHT**, Philippine Time) — one-hour window; expires at `2026-12-14T09:00:00Z` |
+| **Current Execution Status** | **NOT YET EXECUTED** (approved future execution window only; zero EXT-01 RPC calls initiated) |
 
 **Distinction between owner approval and execution authorization:**
-- The protocol owner explicitly approved the narrow `D-1-FISHIN-RO-001-EXT-01` scope on **10 December 2026**.
-- Operator identity and execution window / expiration have **not** yet been designated by the owner. Those administrative gaps must **not** be filled by assumption or treated as implied execution permission.
-- Committing this documentation record performs zero operational activity and does **not** authorize executing the approved enumeration as part of documentation work.
+- The protocol owner explicitly approved the narrow `D-1-FISHIN-RO-001-EXT-01` scope on **10 December 2026**, and subsequently designated **`sethoshi18`** as the sole approved operator, the **owner-controlled Termux workspace** as the execution environment, and **December 14, 2026, 08:00–09:00 UTC (16:00–17:00 PHT)** as the approved one-hour execution window.
+- **Role boundary:** The designated operator (`sethoshi18`) performs the approved enumeration from the owner-controlled Termux environment. **Gemini may prepare and review commands and outputs, but must not independently initiate or dispatch Mainnet RPC requests.**
+- **Scheduled future window only:** No EXT-01 RPC execution has occurred as of this documentation update. Committing this documentation record performs zero operational activity, does not expand `D-1-FISHIN-RO-001-EXT-01`, and must not be reinterpreted as blanket Category B-RO authorization.
 
 ---
 
@@ -104,7 +107,9 @@ Reconcile strictly in **raw integer units** (reporting decimals-adjusted values 
 
 ## 7. Explicit Non-Authorization Boundaries
 
-This extension authorizes **only** the bounded future read-only Helius `getProgramAccountsV2` enumeration described above (once operator identity and execution window are separately designated by the owner). It does **not** authorize:
+This extension authorizes **only** the bounded future read-only Helius `getProgramAccountsV2` enumeration described above, strictly by designated operator **`sethoshi18`** from the **owner-controlled Termux workspace** during the approved one-hour window (**December 14, 2026, 08:00–09:00 UTC / 16:00–17:00 PHT**). No EXT-01 execution has yet occurred. It does **not** authorize:
+- Independent Mainnet RPC initiation or dispatch by Gemini (Gemini may prepare and review commands and outputs only).
+- Any expansion of `D-1-FISHIN-RO-001-EXT-01` or reinterpretation as blanket Category B-RO authorization.
 - Any additional RPC method on Alchemy, any Alchemy enumeration, any provider change, or any RPC plan upgrade.
 - Any transaction, signing, simulation, deployment, initialization, state change, or salvage action.
 - Any credential access, display, modification, or logging.
