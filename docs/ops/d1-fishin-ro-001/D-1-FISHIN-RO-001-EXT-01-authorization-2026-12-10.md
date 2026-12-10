@@ -44,6 +44,7 @@ This extension authorizes **one additional read-only JSON-RPC method** — **`ge
 - **Target pool (context):** `B8XWXwV9gdt1VtCKEHW8TiwcVr6484z85dAajHUN28tP` (Raydium AMM V4 `675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8`)
 - **Target LP mint:** `CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB`
 - **Token-program scope:** SPL Token (`TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`), and Token-2022 (`TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb`) **only** if a cross-program zero-result check is re-executed under the same mint filter without a fixed 165-byte data-size filter.
+  - **December 14, 2026 window boundary:** The scheduled enumeration is limited to the SPL Token Program (`TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`). The conditional Token-2022 cross-program check is not included in this execution window and requires separate authorization if it is to be performed.
 - **No other method, pool, mint, locker program, or endpoint** is added to `D-1-FISHIN-RO-001`.
 
 ---
