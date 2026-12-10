@@ -6,10 +6,9 @@
 **Designated Operator:** `sethoshi18`  
 **Execution Environment:** Owner-controlled Termux workspace  
 
-> **Open Pre-Window Prerequisites:** Three items remain unresolved in this Draft PR and **must** be provided, documented, and frozen by the operator before `2026-12-14T08:00:00Z`:
-> 1. Redacted request and response example from the operator's earlier successful local Helius `getProgramAccountsV2` probe (no endpoint URLs, API keys, or credentials). No runnable script is finalized or claimed tested until aligned to that schema.
-> 2. Deterministic page size (`limit`).
-> 3. Maximum safety page cap (`max_pages`).
+> **Pre-Window Readiness Status:**
+> - **Frozen Execution Limits (Owner-Approved):** `limit = 1,000` accounts per page and `max_pages = 20` page requests (maximum nominal capacity bound of `20,000` account records; not a Helius performance guarantee or live-tested FISHIN inventory requirement). Both values are frozen and must not change during the execution window.
+> - **Open Pre-Window Prerequisite (1 item remaining):** Redacted request and response example from the operator's earlier successful local Helius `getProgramAccountsV2` probe (no endpoint URLs, API keys, or credentials). No runnable script is finalized or claimed tested until aligned to that schema before `2026-12-14T08:00:00Z`.
 
 ---
 
@@ -81,13 +80,18 @@ This runbook defines the operational procedure, validation checks, reconciliatio
 
 Complete all items below **locally** before `2026-12-14T08:00:00Z`. Do **not** execute Mainnet RPC calls, probe `SNAPSHOTTER_RPC_URL`, or perform any public-cluster activity during preparation.
 
-### 3.1 Open Prerequisites (Must Be Frozen Before Window Opens)
+### 3.1 Execution-Readiness Decision Table & Frozen Limits
 
-| Prerequisite | Current State | Required Pre-Window Action |
+| Prerequisite / Parameter | Current State | Governance & Pre-Window Requirement |
 | --- | --- | --- |
 | **Helius V2 Tested Request/Response Schema** | **OPEN / MISSING** | Operator provides a **redacted** request and response example from the earlier successful local Helius `getProgramAccountsV2` probe (`rpc-endpoint-verification-2026-12-10.md` §5.3) with all URLs, API keys, and credentials removed. Align the final command/script strictly to that tested schema rather than guessing undocumented fields. |
-| **Page Size (`limit`)** | **UNRESOLVED** | Not specified in `D-1-FISHIN-RO-001-EXT-01`. Operator selects a single deterministic integer `limit`, documents it in this runbook and run config, and freezes it before the window. |
-| **Safety Page Cap (`max_pages`)** | **UNRESOLVED** | Not specified in `D-1-FISHIN-RO-001-EXT-01`. Operator selects an explicit maximum page cap (`max_pages`), documents it, and freezes it before the window. |
+| **Page Size (`limit`)** | **FROZEN: 1,000** | Owner-approved, operator-selected deterministic page size (`1,000` accounts per page), supplied in every `getProgramAccountsV2` request. Must remain unchanged throughout the execution window. |
+| **Safety Page Cap (`max_pages`)** | **FROZEN: 20** | Owner-approved, operator-selected local/client-side safety cap (`20` page requests; not a Helius RPC parameter), enforced by the operator's runner. Must remain unchanged throughout the execution window. |
+
+**Scope and Meaning of Frozen Execution Limits:**
+- **Nominal account capacity bound:** `1,000` accounts per page × `20` page requests = **`20,000` account records** maximum nominal capacity.
+- **Not a guarantee or inventory estimate:** These limits are **not** Helius performance guarantees and are **not** live-tested FISHIN inventory requirements. They do **not** imply that the actual FISHIN LP token-account count is known or guaranteed to fit within `20,000` records.
+- **Immutability during execution:** Neither `limit` nor `max_pages` may be altered during the December 14, 2026 window. Any revised limit requires a separate owner-approved pre-window update.
 
 > **Script Readiness Rule:** Because the redacted Helius V2 probe schema is not yet available, this Draft PR intentionally does **not** include or claim a tested executable script. Finalize and locally fixture-test the runner script only after the redacted probe schema is supplied and aligned.
 
@@ -99,7 +103,7 @@ Complete all items below **locally** before `2026-12-14T08:00:00Z`. Do **not** e
    - `reports/` (reconciliation summary, outcome classification, tool-version record)
    - `hashes/` (`SHA256SUMS` and bundle manifest)
 2. **Verify git cleanliness:** Confirm no evidence files will be placed inside a git repository working tree that could be accidentally committed or pushed.
-3. **Offline logic verification (zero network calls):** Once the runner script is aligned to the operator's redacted probe schema and frozen `limit` / `max_pages`, test all local parsing, SPL Token decoding, duplicate-pubkey detection, cycle detection, empty-page anomaly detection, `minContextSlot` enforcement, and `BigInt` supply reconciliation against synthetic offline JSON fixtures only.
+3. **Offline logic verification (zero network calls):** Once the runner script is aligned to the operator's redacted probe schema with frozen `limit = 1,000` and local `max_pages = 20`, test all local parsing, SPL Token decoding, duplicate-pubkey detection, cycle detection, empty-page anomaly detection, page-20 non-null-cursor stop handling, `minContextSlot` enforcement, and `BigInt` supply reconciliation against synthetic offline JSON fixtures only.
 
 ---
 
@@ -144,11 +148,13 @@ Every `getProgramAccountsV2` request during the window must use identical, immut
 | **Account Data-Size Filter** | **None** — do **not** impose a fixed `dataSize` filter (e.g., do not filter to `165` bytes at the RPC layer) |
 | **Context Wrapping** | `withContext: true` |
 | **Minimum Context Slot** | `minContextSlot: <anchor_slot>` (integer slot from Step 2 `getTokenSupply`) |
-| **Page Size (`limit`)** | `<UNRESOLVED — OPERATOR TO SELECT AND FREEZE PRE-WINDOW>` |
-| **Safety Page Cap (`max_pages`)** | `<UNRESOLVED — OPERATOR TO SELECT AND FREEZE PRE-WINDOW>` |
+| **Page Size (`limit`)** | `1,000 accounts per page — FROZEN` (owner-approved, operator-selected deterministic page size; sent in every `getProgramAccountsV2` request) |
+| **Safety Page Cap (`max_pages`)** | `20 page requests — FROZEN` (owner-approved, operator-selected local/client-side safety cap enforced by the operator's runner; not a Helius RPC parameter; nominal capacity bound of `20,000` account records) |
 | **Request Envelope & Cursor Field Placement** | `<OPEN PREREQUISITE — MUST MATCH OPERATOR'S REDACTED LOCAL PROBE SCHEMA>` |
 
-> **Schema Alignment Warning:** The earlier one-account Helius V2 probe (`rpc-endpoint-verification-2026-12-10.md` §5.3) exposed top-level `accounts`, `paginationKey`, and `count` without verifying `withContext: true` or `minContextSlot`. Do **not** invent undocumented JSON-RPC parameter names or nesting. Confirm exact parameter placement against the operator's redacted local probe before execution; if Helius rejects `withContext: true` or `minContextSlot` or omits `result.context.slot`, fail closed immediately under Section 8.
+> **Capacity Bound Qualification:** `limit = 1,000` × `max_pages = 20` defines a maximum nominal account capacity bound of `20,000` account records. This bound is **not** a Helius performance guarantee, is **not** a live-tested FISHIN inventory requirement, and does **not** imply that the actual FISHIN LP account count is known or guaranteed to fit within `20,000` records.
+
+> **Schema Alignment Warning:** The earlier one-account Helius V2 probe (`rpc-endpoint-verification-2026-12-10.md` §5.3) exposed top-level `accounts`, `paginationKey`, and `count` without verifying `withContext: true`, `minContextSlot`, cursor placement, or complete pagination behavior. Do **not** invent undocumented JSON-RPC parameter names or nesting. Confirm exact parameter placement against the operator's redacted local probe before execution; if Helius rejects `withContext: true` or `minContextSlot` or omits `result.context.slot`, fail closed immediately under Section 8.
 
 ### 5.2 Authorized Enumeration Sequence (Execute Strictly in Order)
 
@@ -173,13 +179,13 @@ Execute all steps sequentially inside `2026-12-14 08:00–09:00 UTC` (`16:00–1
      - Program ID `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`
      - `commitment: "finalized"`
      - `memcmp` filter on `CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB` at offset `0` (no fixed `dataSize` filter)
-     - Frozen `limit`
+     - Frozen `limit = 1,000` (sent on page 1 and unchanged on every subsequent page)
      - `withContext: true`
      - `minContextSlot: anchor_slot`
      - Initial cursor omitted or `null` per the verified probe schema (record `input_paginationKey: null` in the pagination log).
 
 4. **Step 4 — Validate Response Structure and Traverse Pages Sequentially**
-   - On **every** page `p` (`1 <= p <= max_pages`):
+   - On **every** page `p` (`1 <= p <= 20`, enforced locally by the operator's runner via `max_pages = 20`):
      - Confirm HTTP `200` and absence of a JSON-RPC `error` field.
      - Validate required contextual response paths from `D-1-FISHIN-RO-001-EXT-01`:
        - `result.context.slot` — must be present, a finite integer, and `>= anchor_slot`.
@@ -193,19 +199,19 @@ Execute all steps sequentially inside `2026-12-14 08:00–09:00 UTC` (`16:00–1
      - Check pagination invariants:
        - **Empty-page anomaly:** If `accounts.length === 0` and `paginationKey !== null`, **fail closed immediately** (`BLOCKED`). Do not silently terminate or treat the run as complete.
        - **Cycle detection:** If `paginationKey !== null` and `paginationKey` already exists in the set of previously seen cursors, **fail closed immediately** (`BLOCKED`).
-       - **Short-page rule:** If `accounts.length < limit` and `paginationKey !== null`, do **not** stop. A short page does **not** prove pagination is complete.
+       - **Short-page rule:** If `accounts.length < 1,000` (`limit`) and `paginationKey !== null`, do **not** stop. A short page does **not** prove pagination is complete.
      - Add any non-null `paginationKey` to the seen-cursor set.
 
 5. **Step 5 — Validate Each Returned Token Account**
    - Validate every account in `result.value.accounts` against all rules in Section 6 (program ownership, SPL Token layout, mint binding, valid state, and global duplicate-pubkey detection).
    - If any account fails validation or duplicates a previously seen pubkey, record the exact page, pubkey, and failure reason, and **fail closed immediately** (`BLOCKED`).
 
-6. **Step 6 — Continue Until `paginationKey === null`**
+6. **Step 6 — Continue Until `paginationKey === null` (Enforcing Page-20 Local Cap)**
    - If `result.value.paginationKey === null`: pagination has terminated cleanly. Proceed to Step 7.
    - If `result.value.paginationKey !== null`:
-     - Check if `p >= max_pages`. If so, **fail closed immediately** (`BLOCKED` — safety cap reached before `paginationKey === null`).
+     - **Page-20 safety-cap stop rule (fail closed):** If `p >= 20` (i.e., page 20 returns a non-null `paginationKey`), **stop immediately** and classify the enumeration as **`BLOCKED`** due to the local safety cap (`max_pages = 20`) being reached before pagination terminated. Preserve all available evidence collected through page 20 and report the result as incomplete/`BLOCKED`. Do **not** increase `max_pages`, change `limit`, continue beyond page 20, or treat the incomplete enumeration as reconciled; any revised cap requires a separate owner-approved pre-window update.
      - Check that current UTC time is still before `2026-12-14T09:00:00Z`. If the window has expired, stop and classify `BLOCKED`.
-     - Issue page `p + 1` sequentially with the **exact same** filter, commitment, `limit`, `withContext`, and `minContextSlot` parameters and the returned `paginationKey`.
+     - Issue page `p + 1` sequentially with the **exact same** filter, commitment, `limit = 1,000`, `withContext`, and `minContextSlot` parameters and the returned `paginationKey`.
 
 7. **Step 7 — Read Final LP Mint Supply**
    - Immediately after pagination terminates (`paginationKey === null`), call `getTokenSupply` for `CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB` with `commitment: "finalized"` and `minContextSlot: anchor_slot`.
@@ -272,13 +278,25 @@ Triggering **any** condition below halts completeness claims immediately, requir
 3. **Malformed or missing response fields:** Missing or invalid `result.context`, `result.context.slot`, `result.value`, `result.value.accounts`, or `result.value.paginationKey`.
 4. **Missing context or context below anchor:** Server omits `result.context.slot` despite `withContext: true`, any page has `result.context.slot < anchor_slot`, or post-enumeration `final_slot < anchor_slot`.
 5. **Incomplete, cyclic, or capped pagination:**
-   - `max_pages` reached before `paginationKey === null`.
+   - **Page-20 safety cap reached:** Page `20` (`max_pages = 20`) returns a non-null `paginationKey`. Stop immediately and classify as **`BLOCKED`** due to the local safety cap being reached before pagination terminated (`paginationKey === null`).
    - Any non-null `paginationKey` repeated (pagination cycle).
    - Empty page (`accounts.length === 0`) paired with a non-null `paginationKey`.
 6. **Duplicate pubkeys:** Any token-account pubkey appears more than once within or across pages.
 7. **Invalid account records:** Any account failing owner, mint, SPL Token layout, or valid-state (`initialized`/`frozen`) validation, including any `uninitialized` account.
 8. **Supply mismatch or supply drift:** `sum(unique enumerated balances) != initial_supply_raw`, `sum(unique enumerated balances) != final_supply_raw`, or `initial_supply_raw != final_supply_raw`.
 9. **Window expiration:** UTC time reaches `2026-12-14T09:00:00Z` before pagination terminates with `paginationKey === null` and final supply is read.
+
+### 8.1 Prohibited Operator Overrides on Limits and Termination
+
+Clean pagination termination strictly requires `result.value.paginationKey === null` within `max_pages = 20`. The operator must **not**:
+- Increase `max_pages` (above `20`) during the execution window.
+- Change `limit` (from `1,000`) during the execution window.
+- Silently continue beyond page 20.
+- Treat reaching the page-20 cap as successful completion.
+- Treat a short page (`accounts.length < 1,000`) as proof of pagination completion.
+- Treat an incomplete enumeration as reconciled.
+
+If the page-20 cap is reached with a non-null `paginationKey`, preserve all available local evidence and report the run as incomplete/`BLOCKED`. Any revised cap requires a separate owner-approved pre-window update.
 
 ---
 
@@ -294,7 +312,7 @@ Triggering **any** condition below halts completeness claims immediately, requir
 Preserve every item below in the local run directory:
 
 1. **Redacted raw request and response bodies** for `getGenesisHash`, initial `getTokenSupply`, every `getProgramAccountsV2` page, and final `getTokenSupply`.
-2. **Frozen request parameters:** `commitment`, `filters`, `limit`, `max_pages`, `withContext: true`, `minContextSlot`, and the aligned request-envelope version.
+2. **Frozen request parameters:** `commitment`, `filters`, `limit = 1,000`, local `max_pages = 20`, `withContext: true`, `minContextSlot`, and the aligned request-envelope version.
 3. **Per-page pagination log:** page index, input `paginationKey` (`null` on page 1), returned `result.value.paginationKey`, per-page account count, `totalResults` (if returned), `count` (only if actually present), `result.context.slot`, HTTP status, and UTC start/end timestamps.
 4. **Initial and final supply observations:** `initial_supply_raw`, `final_supply_raw`, `decimals`, `anchor_slot`, `final_slot`, and UTC timestamps.
 5. **Account validation results:** total accounts checked, `initialized` vs. `frozen` breakdown (counts and raw-integer subtotals), duplicate-pubkey check result, and full rejected-record details (if any).
@@ -311,8 +329,8 @@ Preserve every item below in the local run directory:
 
 | Classification | Criteria |
 | --- | --- |
-| **`PARTIALLY VERIFIED`** *(Maximum defensible result)* | Executed strictly within `2026-12-14 08:00–09:00 UTC`; genesis hash matched; every page returned valid `result.context.slot >= anchor_slot`; pagination terminated with `paginationKey === null` within `max_pages`; zero anomalies; zero duplicate pubkeys; 100% of accounts passed validation (`initialized`/`frozen` only); `sum(unique balances) == initial_supply_raw == final_supply_raw`; and complete redacted evidence bundle + SHA-256 digests preserved locally. Still capped at `PARTIALLY VERIFIED` due to non-atomic multi-page traversal. |
-| **`BLOCKED`** | Any Section 8 fail-closed stop condition triggered, or execution did not complete within the authorized window. |
+| **`PARTIALLY VERIFIED`** *(Maximum defensible result)* | Executed strictly within `2026-12-14 08:00–09:00 UTC`; genesis hash matched; every page returned valid `result.context.slot >= anchor_slot`; pagination terminated with `paginationKey === null` within `max_pages = 20` (`limit = 1,000`); zero anomalies; zero duplicate pubkeys; 100% of accounts passed validation (`initialized`/`frozen` only); `sum(unique balances) == initial_supply_raw == final_supply_raw`; and complete redacted evidence bundle + SHA-256 digests preserved locally. Still capped at `PARTIALLY VERIFIED` due to non-atomic multi-page traversal. |
+| **`BLOCKED`** | Any Section 8 fail-closed stop condition triggered (including page 20 returning a non-null `paginationKey`), or execution did not complete within the authorized window. |
 | **`VERIFIED`** | **PROHIBITED** for multi-page `getProgramAccountsV2` enumeration. |
 
 ### 10.2 Post-Window Review Handoff
