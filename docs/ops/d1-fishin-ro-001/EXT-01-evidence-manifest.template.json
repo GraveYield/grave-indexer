@@ -1,0 +1,190 @@
+{
+  "schema": "graveyield.d1-fishin-ro-001-ext-01.evidence-manifest.v1",
+  "status": "TEMPLATE_ONLY_PENDING_EXECUTION",
+  "authorization_id": "D-1-FISHIN-RO-001-EXT-01",
+  "parent_authorization_id": "D-1-FISHIN-RO-001",
+  "operator": "sethoshi18",
+  "execution_environment": "owner-controlled Termux workspace",
+  "approved_window_utc": "2026-12-14T08:00:00Z/2026-12-14T09:00:00Z",
+  "approved_window_boundary_semantics": "inclusive start (2026-12-14T08:00:00Z), exclusive hard expiration (2026-12-14T09:00:00Z)",
+  "utc_collection_started": "PENDING",
+  "utc_collection_completed": "PENDING",
+  "repositories": {
+    "grave_indexer": {
+      "repo": "GraveYield/grave-indexer",
+      "branch": "NOT COLLECTED",
+      "prior_validator_implementation_commit_sha": "ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214",
+      "validator_implementation_commit_sha": "6c71621e3423293c2d2ff8c271aa42477e595a94",
+      "execution_checkout_commit_sha": "NOT COLLECTED",
+      "validator_files_unchanged_since_implementation": "NOT COLLECTED"
+    },
+    "graveyield_protocol": {
+      "repo": "GraveYield/graveyield-protocol",
+      "branch": "main",
+      "commit_sha": "NOT COLLECTED"
+    }
+  },
+  "target": {
+    "cluster": "solana:mainnet-beta",
+    "expected_genesis_hash": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+    "genesis_operation": {
+      "request": {
+        "provider": "helius",
+        "method": "getGenesisHash"
+      },
+      "httpStatus": "NOT COLLECTED",
+      "request_timestamp_utc": "NOT COLLECTED",
+      "response_timestamp_utc": "NOT COLLECTED",
+      "observed_genesis_hash": "NOT COLLECTED"
+    },
+    "pool_address": "B8XWXwV9gdt1VtCKEHW8TiwcVr6484z85dAajHUN28tP",
+    "amm_program_id": "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8",
+    "base_mint": "CwoUyDERehjuMVuPQdWFLrYKXahFWDxeoJC2gxNjtW1Z",
+    "quote_mint": "So11111111111111111111111111111111111111112",
+    "lp_mint": "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB",
+    "token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+  },
+  "provider_identity": {
+    "provider": "helius",
+    "endpoint_secret_ref": "SNAPSHOTTER_RPC_URL",
+    "classification_method": "hostname_allowlist",
+    "endpoint_hostname": "NOT COLLECTED",
+    "hostname_approval_status": "OWNER_APPROVED_VIA_AMENDMENT_01",
+    "hostname_approval_ref": "D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01",
+    "approved_hostname_allowlist": [
+      "mainnet.helius-rpc.com"
+    ],
+    "note": "Exact bare hostname mainnet.helius-rpc.com is owner-approved for SNAPSHOTTER_RPC_URL via D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01. Hostname classification is distinct from Mainnet-Beta getGenesisHash (cluster identity) and does not establish cryptographic provider/source authenticity or infrastructure independence."
+  },
+  "rpc_configuration": {
+    "cluster": "solana:mainnet-beta",
+    "expected_genesis_hash": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+    "provider": "helius",
+    "endpoint_secret_ref": "SNAPSHOTTER_RPC_URL",
+    "method": "getProgramAccountsV2",
+    "commitment": "finalized",
+    "encoding": "base64",
+    "token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "lp_mint": "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB",
+    "filters": [
+      {
+        "memcmp": {
+          "offset": 0,
+          "bytes": "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB"
+        }
+      }
+    ],
+    "with_context": true,
+    "min_context_slot": "PENDING",
+    "limit": 1000,
+    "max_pages": 20,
+    "pagination_limits_approval_status": "OWNER_APPROVED_VIA_AMENDMENT_01",
+    "pagination_limits_approval_ref": "D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01",
+    "pagination_limits_provenance_note": "Owner-approved via D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01 (docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-amendment-01-2026-12-11.md).",
+    "data_size_filter": null
+  },
+  "anchor_and_supply": {
+    "anchor_slot": "PENDING",
+    "anchor_slot_provenance": "initial_supply.result.context.slot (sole authoritative source: initial finalized getTokenSupply)",
+    "anchor_provenance": {
+      "method": "getTokenSupply",
+      "commitment": "finalized",
+      "lp_mint": "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB",
+      "response_context_slot": "NOT COLLECTED",
+      "timestamp_utc": "NOT COLLECTED"
+    },
+    "initial_supply_request": {
+      "provider": "helius",
+      "method": "getTokenSupply",
+      "lp_mint": "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB",
+      "commitment": "finalized"
+    },
+    "final_supply_request": {
+      "provider": "helius",
+      "method": "getTokenSupply",
+      "lp_mint": "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB",
+      "commitment": "finalized",
+      "minContextSlot": "PENDING"
+    },
+    "initial_supply_raw": "NOT COLLECTED",
+    "initial_supply_decimals": "NOT COLLECTED",
+    "initial_supply_slot": "NOT COLLECTED",
+    "final_supply_raw": "NOT COLLECTED",
+    "final_supply_decimals": "NOT COLLECTED",
+    "final_supply_slot": "NOT COLLECTED",
+    "decimals_match": "NOT COLLECTED"
+  },
+  "pagination_summary": {
+    "page_count": "NOT COLLECTED",
+    "pagination_completed": "NOT COLLECTED",
+    "termination_cursor": "NOT COLLECTED",
+    "observed_page_slot_min": "NOT COLLECTED",
+    "observed_page_slot_max": "NOT COLLECTED"
+  },
+  "account_reconciliation": {
+    "unique_account_count": "NOT COLLECTED",
+    "initialized_account_count": "NOT COLLECTED",
+    "initialized_balance_sum_raw": "NOT COLLECTED",
+    "frozen_account_count": "NOT COLLECTED",
+    "frozen_balance_sum_raw": "NOT COLLECTED",
+    "total_enumerated_balance_sum_raw": "NOT COLLECTED",
+    "duplicate_count": "NOT COLLECTED",
+    "initial_supply_match": "NOT COLLECTED",
+    "final_supply_match": "NOT COLLECTED",
+    "supply_drift_detected": "NOT COLLECTED",
+    "decimals_match": "NOT COLLECTED"
+  },
+  "validation_outcomes": {
+    "offline_validator_status": "PENDING",
+    "evidence_binding_status": "PENDING",
+    "evidence_file_integrity_verified": "NOT COLLECTED",
+    "evidence_guarantees": {
+      "file_integrity_against_supplied_manifest": "NOT_CHECKED",
+      "bundle_raw_response_consistency": "NOT_CHECKED",
+      "request_artifact_binding": "NOT_CHECKED",
+      "provider_source_authenticity": "UNVERIFIED",
+      "actual_rpc_request_authenticity": "UNVERIFIED",
+      "operator_recorded_metadata": "OPERATOR_RECORDED_NOT_INDEPENDENTLY_AUTHENTICATED"
+    },
+    "redaction_scan_status": "PENDING",
+    "sha256sums_verification_status": "PENDING",
+    "anomalies": [],
+    "failures": []
+  },
+  "evidence_binding": {
+    "sha256sums_file": "hashes/SHA256SUMS",
+    "bundle_file": "reports/bundle.json",
+    "genesis_file": "raw/00_genesis_hash.json",
+    "initial_supply_file": "raw/01_initial_supply.json",
+    "page_files": [],
+    "final_supply_file": "raw/99_final_supply.json",
+    "request_capture_mode": "CAPTURED_SANITIZED_ARTIFACTS",
+    "request_files": {
+      "genesis_file": "raw/00_genesis_hash.request.json",
+      "initial_supply_file": "raw/01_initial_supply.request.json",
+      "page_files": [],
+      "final_supply_file": "raw/99_final_supply.request.json"
+    }
+  },
+  "evidence_files": [
+    {
+      "path": "PENDING",
+      "byte_length": "NOT COLLECTED",
+      "sha256": "NOT COLLECTED"
+    }
+  ],
+  "final_classification": "PENDING",
+  "allowed_classifications": [
+    "PARTIALLY VERIFIED",
+    "BLOCKED"
+  ],
+  "known_limitations": [
+    "Multi-page getProgramAccountsV2 enumeration is non-atomic; equal pre/post supply does not rule out transfers during pagination.",
+    "Maximum defensible classification for a successful EXT-01 run is PARTIALLY VERIFIED (never VERIFIED).",
+    "SHA-256 verification under --evidence-dir establishes supplied-manifest file integrity and payload/request-artifact consistency only; provider/source authenticity and actual RPC request authenticity remain UNVERIFIED without an independently trusted cryptographic provenance mechanism.",
+    "Pagination limits (1000 / 20) and exact Helius hostname (mainnet.helius-rpc.com) are owner-approved via D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01; hostname confirmation does not establish cryptographic provider/source authenticity.",
+    "EXT-01 does not establish beneficial ownership, custody attribution, UNCX locker status (GY-OPS-RB-05), or sink-ledger approval (OD-3).",
+    "Does not satisfy any D5 operational acceptance gate (0/9) or authorize OD-5, OD-6, or OD-7."
+  ],
+  "operator_notes": "PENDING — no Mainnet RPC calls initiated."
+}
