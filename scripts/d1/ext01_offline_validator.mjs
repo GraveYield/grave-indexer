@@ -23,11 +23,12 @@ export const EXT01_CONSTANTS = Object.freeze({
   MAINNET_GENESIS_HASH: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
   PROVIDER: "helius",
   ENDPOINT_SECRET_REF: "SNAPSHOTTER_RPC_URL",
-  // Finding 5: No source-backed owner approval exists for a specific Helius hostname.
-  // Keep empty and fail closed until explicit owner confirmation is recorded.
-  APPROVED_HELIUS_HOSTNAMES: Object.freeze([]),
-  APPROVED_HOSTNAME_REF: null,
-  PROVIDER_HOSTNAME_APPROVAL_STATUS: "UNAPPROVED_PENDING_EXACT_HOSTNAME_STRING",
+  // Finding 5 (RESOLVED via D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01):
+  // Owner explicitly confirmed exact bare lowercase Helius hostname "mainnet.helius-rpc.com"
+  // for SNAPSHOTTER_RPC_URL in docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-amendment-01-2026-12-11.md.
+  APPROVED_HELIUS_HOSTNAMES: Object.freeze(["mainnet.helius-rpc.com"]),
+  APPROVED_HOSTNAME_REF: "D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01",
+  PROVIDER_HOSTNAME_APPROVAL_STATUS: "OWNER_APPROVED_VIA_AMENDMENT_01",
   GENESIS_METHOD: "getGenesisHash",
   METHOD: "getProgramAccountsV2",
   SUPPLY_METHOD: "getTokenSupply",
@@ -1213,7 +1214,7 @@ export function validateExt01Bundle(bundle, opts = {}) {
 
   // Resolve governance approval policies:
   // - Finding 3 (pagination limits): canonically owner-approved via D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01.
-  // - Finding 5 (Helius hostname): remains fail-closed until exact bare hostname string is confirmed.
+  // - Finding 5 (Helius hostname): canonically owner-approved via D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01.
   const defaultLimitsPolicy =
     EXT01_CONSTANTS.APPROVED_PAGINATION_LIMITS_REF !== null
       ? {
@@ -1240,15 +1241,28 @@ export function validateExt01Bundle(bundle, opts = {}) {
   const targetLimit = limitsPolicy ? limitsPolicy.limit : EXT01_CONSTANTS.APPROVED_LIMIT;
   const targetMaxPages = limitsPolicy ? limitsPolicy.max_pages : EXT01_CONSTANTS.APPROVED_MAX_PAGES;
 
-  const hostnamePolicy =
-    opts.approvedProviderHostname &&
-    typeof opts.approvedProviderHostname === "object" &&
-    typeof opts.approvedProviderHostname.approval_ref === "string" &&
-    opts.approvedProviderHostname.approval_ref.trim() !== "" &&
-    typeof opts.approvedProviderHostname.hostname === "string" &&
-    BARE_HOSTNAME_RE.test(opts.approvedProviderHostname.hostname)
-      ? opts.approvedProviderHostname
+  const defaultHostnamePolicy =
+    EXT01_CONSTANTS.APPROVED_HOSTNAME_REF !== null && EXT01_CONSTANTS.APPROVED_HELIUS_HOSTNAMES.length > 0
+      ? {
+          approval_ref: EXT01_CONSTANTS.APPROVED_HOSTNAME_REF,
+          allowlist: EXT01_CONSTANTS.APPROVED_HELIUS_HOSTNAMES,
+        }
       : null;
+
+  const hostnamePolicy =
+    opts.approvedProviderHostname === null
+      ? null
+      : opts.approvedProviderHostname &&
+          typeof opts.approvedProviderHostname === "object" &&
+          typeof opts.approvedProviderHostname.approval_ref === "string" &&
+          opts.approvedProviderHostname.approval_ref.trim() !== "" &&
+          typeof opts.approvedProviderHostname.hostname === "string" &&
+          BARE_HOSTNAME_RE.test(opts.approvedProviderHostname.hostname)
+        ? {
+            approval_ref: opts.approvedProviderHostname.approval_ref,
+            allowlist: [opts.approvedProviderHostname.hostname],
+          }
+        : defaultHostnamePolicy;
 
   // 0. Caller option bounds — never permit overriding active pagination limits
   if (opts.maxPages !== undefined) {
@@ -1300,7 +1314,7 @@ export function validateExt01Bundle(bundle, opts = {}) {
   const genesisCheck = validateGenesisOperation(bundle.genesis_hash, fail);
 
   // Finding 5: Safe Provider Identity Gate (distinct from cluster genesis hash; fail closed without owner hostname approval)
-  let providerHostnameApprovalStatus = EXT01_CONSTANTS.PROVIDER_HOSTNAME_APPROVAL_STATUS;
+  let providerHostnameApprovalStatus = hostnamePolicy ? "UNVERIFIED_OR_MISMATCHED" : "UNAPPROVED_PENDING_OWNER_CONFIRMATION";
   const pid = bundle.provider_identity;
   if (!pid || typeof pid !== "object" || Array.isArray(pid)) {
     fail("missing_provider_identity", "bundle.provider_identity is required (provider, endpoint_secret_ref, classification_method, endpoint_hostname)");
@@ -1342,13 +1356,16 @@ export function validateExt01Bundle(bundle, opts = {}) {
           `provider_identity.hostname_approval_ref "${pid.hostname_approval_ref}" does not match approved reference "${hostnamePolicy.approval_ref}"`,
         );
       }
-      if (pid.endpoint_hostname !== hostnamePolicy.hostname) {
+      if (!hostnamePolicy.allowlist.includes(pid.endpoint_hostname)) {
         fail(
           "unapproved_provider_hostname",
-          `provider_identity.endpoint_hostname "${pid.endpoint_hostname}" does not match owner-approved hostname "${hostnamePolicy.hostname}"`,
+          `provider_identity.endpoint_hostname "${pid.endpoint_hostname}" is not in owner-approved Helius allowlist (${hostnamePolicy.allowlist.join(", ")})`,
         );
       } else if (pid.hostname_approval_ref === hostnamePolicy.approval_ref) {
-        providerHostnameApprovalStatus = "APPROVED_VIA_EXPLICIT_POLICY";
+        providerHostnameApprovalStatus =
+          hostnamePolicy === defaultHostnamePolicy
+            ? EXT01_CONSTANTS.PROVIDER_HOSTNAME_APPROVAL_STATUS
+            : "APPROVED_VIA_EXPLICIT_POLICY";
       }
     }
   }

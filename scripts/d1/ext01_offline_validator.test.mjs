@@ -21,22 +21,11 @@ import {
 } from "./ext01_offline_validator.mjs";
 
 
-// Synthetic test-only governance policy options used strictly to exercise
-// non-governance validator invariants (reconciliation, cursors, layout, etc.).
-// These are NOT real owner approvals and are never embedded in EXT01_CONSTANTS.
-const SYNTHETIC_HOSTNAME_APPROVAL_REF = "TEST_SYNTHETIC_HOSTNAME_APPROVAL_NOT_REAL";
-// Pagination limits (1000 / 20) are now canonically owner-approved via
-// D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01; only the exact bare Helius hostname
-// still requires a synthetic test policy until the owner enters the exact string.
-const SYNTHETIC_TEST_GOVERNANCE_OPTS = Object.freeze({
-  approvedProviderHostname: Object.freeze({
-    approval_ref: SYNTHETIC_HOSTNAME_APPROVAL_REF,
-    hostname: "mainnet.helius-rpc.com",
-  }),
-});
-
+// Both pagination limits (1000/20) and exact Helius hostname (mainnet.helius-rpc.com)
+// are now canonically owner-approved via D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01.
+// Tests invoke validateExt01Bundle directly with default canonical governance constants.
 function validateWithSyntheticGovernance(bundle, extraOpts = {}) {
-  return validateExt01Bundle(bundle, { ...SYNTHETIC_TEST_GOVERNANCE_OPTS, ...extraOpts });
+  return validateExt01Bundle(bundle, extraOpts);
 }
 
 function makePubkey(seed) {
@@ -192,7 +181,7 @@ function makeValidBundle({
       endpoint_secret_ref: EXT01_CONSTANTS.ENDPOINT_SECRET_REF,
       classification_method: "hostname_allowlist",
       endpoint_hostname: "mainnet.helius-rpc.com",
-      hostname_approval_ref: SYNTHETIC_HOSTNAME_APPROVAL_REF,
+      hostname_approval_ref: EXT01_CONSTANTS.APPROVED_HOSTNAME_REF,
     },
     config: {
       cluster: EXT01_CONSTANTS.NETWORK,
@@ -1999,44 +1988,52 @@ describe("EXT-01 Offline Validator — PR #43 Finding 2: Structured Genesis Oper
 });
 
 describe("EXT-01 Offline Validator — PR #43 Finding 3 & Finding 5: Unapproved Governance Defaults Fail Closed", () => {
-  test("100. Default operational mode accepts Amendment 01 pagination limits (1000/20) and fails closed on missing exact Helius hostname string", () => {
+  test("100. Default operational mode enforces canonical Amendment 01 approvals (1000/20 + mainnet.helius-rpc.com) and fails closed when policies are null", () => {
     const b = makeValidBundle();
     const res = validateExt01Bundle(b);
-    assert.equal(res.classification, "BLOCKED");
-    assert.equal(res.valid, false);
-    assert.equal(res.failures.some((f) => f.code === "pagination_limits_unapproved"), false);
-    assert.ok(res.failures.some((f) => f.code === "provider_hostname_approval_missing"));
+    assert.equal(res.classification, "PARTIALLY VERIFIED");
+    assert.equal(res.valid, true);
     assert.equal(res.governance_approval_status.pagination_limits, "OWNER_APPROVED_VIA_AMENDMENT_01");
-    assert.equal(res.governance_approval_status.provider_hostname, "UNAPPROVED_PENDING_EXACT_HOSTNAME_STRING");
+    assert.equal(res.governance_approval_status.provider_hostname, "OWNER_APPROVED_VIA_AMENDMENT_01");
 
-    // Explicit null policy still fails closed with pagination_limits_unapproved
-    const resUnapproved = validateExt01Bundle(b, { approvedPaginationLimits: null });
+    // Explicit null policies fail closed for both governance gates
+    const resUnapproved = validateExt01Bundle(b, { approvedPaginationLimits: null, approvedProviderHostname: null });
     assert.equal(resUnapproved.classification, "BLOCKED");
     assert.ok(resUnapproved.failures.some((f) => f.code === "pagination_limits_unapproved"));
+    assert.ok(resUnapproved.failures.some((f) => f.code === "provider_hostname_approval_missing"));
   });
 
-  test("101. CLI execution passes Amendment 01 pagination gate and fails closed (exit code 1, BLOCKED) while exact Helius hostname string remains missing", () => {
+  test("101. CLI execution returns PARTIALLY VERIFIED (exit code 0) with valid Amendment 01 refs and BLOCKED (exit code 1) when hostname mismatches", () => {
     const dir = mkdtempSync(join(tmpdir(), "ext01-cli-"));
     try {
       const b = makeValidBundle();
       const bPath = join(dir, "bundle.json");
       writeFileSync(bPath, JSON.stringify(b), "utf8");
+      const stdoutOk = execFileSync(process.execPath, ["scripts/d1/ext01_offline_validator.mjs", "--input", bPath], {
+        encoding: "utf8",
+      });
+      const parsedOk = JSON.parse(stdoutOk);
+      assert.equal(parsedOk.classification, "PARTIALLY VERIFIED");
+      assert.equal(parsedOk.governance_approval_status.pagination_limits, "OWNER_APPROVED_VIA_AMENDMENT_01");
+      assert.equal(parsedOk.governance_approval_status.provider_hostname, "OWNER_APPROVED_VIA_AMENDMENT_01");
+
+      // Mismatched hostname fails closed in CLI mode (exit code 1)
+      b.provider_identity.endpoint_hostname = "other.helius-rpc.com";
+      writeFileSync(bPath, JSON.stringify(b), "utf8");
       let exitCode = 0;
-      let stdout = "";
+      let stdoutBad = "";
       try {
-        stdout = execFileSync(process.execPath, ["scripts/d1/ext01_offline_validator.mjs", "--input", bPath], {
+        stdoutBad = execFileSync(process.execPath, ["scripts/d1/ext01_offline_validator.mjs", "--input", bPath], {
           encoding: "utf8",
         });
       } catch (err) {
         exitCode = err.status;
-        stdout = err.stdout || "";
+        stdoutBad = err.stdout || "";
       }
       assert.equal(exitCode, 1);
-      const parsed = JSON.parse(stdout);
-      assert.equal(parsed.classification, "BLOCKED");
-      assert.equal(parsed.governance_approval_status.pagination_limits, "OWNER_APPROVED_VIA_AMENDMENT_01");
-      assert.equal(parsed.failures.some((f) => f.code === "pagination_limits_unapproved"), false);
-      assert.ok(parsed.failures.some((f) => f.code === "provider_hostname_approval_missing"));
+      const parsedBad = JSON.parse(stdoutBad);
+      assert.equal(parsedBad.classification, "BLOCKED");
+      assert.ok(parsedBad.failures.some((f) => f.code === "unapproved_provider_hostname"));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
