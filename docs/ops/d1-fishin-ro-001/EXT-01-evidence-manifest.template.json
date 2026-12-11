@@ -14,7 +14,7 @@
       "repo": "GraveYield/grave-indexer",
       "branch": "NOT COLLECTED",
       "prior_validator_implementation_commit_sha": "bd0cd8df0e33f5364477286dba50df579a372b62",
-      "validator_implementation_commit_sha": "2ed5989c9f793d8f91b7d58ea2d86694f930ddb7",
+      "validator_implementation_commit_sha": "f1ec8060da06105e7ba600b26440a27e3bf4e844",
       "execution_checkout_commit_sha": "NOT COLLECTED",
       "validator_files_unchanged_since_implementation": "NOT COLLECTED"
     },

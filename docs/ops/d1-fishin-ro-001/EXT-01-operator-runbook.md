@@ -16,12 +16,12 @@
 Complete before `2026-12-14T08:00:00Z` from the `GraveYield/grave-indexer` repository root:
 1. Verify and record `GraveYield/grave-indexer` revisions using the two-revision distinction:
    - **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `bd0cd8df0e33f5364477286dba50df579a372b62` (historical pin prior to the consolidated PR #43 hardening pass).
-   - **Current validator implementation revision (`validator_implementation_commit_sha`):** `2ed5989c9f793d8f91b7d58ea2d86694f930ddb7`.
+   - **Current validator implementation revision (`validator_implementation_commit_sha`):** `f1ec8060da06105e7ba600b26440a27e3bf4e844`.
    - **Execution checkout revision (`execution_checkout_commit_sha`):** The actual `git rev-parse HEAD` at the time of the EXT-01 operation, recorded at runtime in `reports/manifest.json` alongside `git branch --show-current`.
-   - Use a reviewed checkout containing the pinned validator implementation commit `2ed5989c9f793d8f91b7d58ea2d86694f930ddb7`. If the execution checkout is later than `2ed5989c9f793d8f91b7d58ea2d86694f930ddb7`, verify before starting that the implementation commit is an ancestor of `HEAD` and that neither validator file has changed since that commit:
+   - Use a reviewed checkout containing the pinned validator implementation commit `f1ec8060da06105e7ba600b26440a27e3bf4e844`. If the execution checkout is later than `f1ec8060da06105e7ba600b26440a27e3bf4e844`, verify before starting that the implementation commit is an ancestor of `HEAD` and that neither validator file has changed since that commit:
      ```bash
-     git merge-base --is-ancestor 2ed5989c9f793d8f91b7d58ea2d86694f930ddb7 HEAD
-     git diff --quiet 2ed5989c9f793d8f91b7d58ea2d86694f930ddb7 HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
+     git merge-base --is-ancestor f1ec8060da06105e7ba600b26440a27e3bf4e844 HEAD
+     git diff --quiet f1ec8060da06105e7ba600b26440a27e3bf4e844 HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
      ```
 2. Create an isolated evidence directory outside any git repo:
    ```bash
