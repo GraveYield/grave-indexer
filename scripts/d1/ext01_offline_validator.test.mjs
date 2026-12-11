@@ -1139,3 +1139,57 @@ describe("EXT-01 Offline Validator — Mandatory Supply-Request Evidence Regress
     assert.ok(res.failures.some((f) => f.code === "final_supply_request_config_mismatch"));
   });
 });
+
+describe("EXT-01 Offline Validator — Strict Allowed-Key Enforcement (Reject Unapproved Extra Fields)", () => {
+  test("66. Unapproved extra field in bundle.config -> BLOCKED (unapproved_config_field)", () => {
+    const b = makeValidBundle();
+    b.config.encoding = "jsonParsed";
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "unapproved_config_field"));
+  });
+
+  test("67. Unapproved extra field in bundle.anchor_provenance -> BLOCKED (unapproved_anchor_provenance_field)", () => {
+    const b = makeValidBundle();
+    b.anchor_provenance.override_slot = 479_999_999;
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "unapproved_anchor_provenance_field"));
+  });
+
+  test("68. Unapproved extra field in initial_supply.request -> BLOCKED (unapproved_initial_supply_request_field)", () => {
+    const bEnc = makeValidBundle();
+    bEnc.initial_supply.request.encoding = "base64";
+    const r1 = validateExt01Bundle(bEnc);
+    assert.equal(r1.classification, "BLOCKED");
+    assert.ok(r1.failures.some((f) => f.code === "unapproved_initial_supply_request_field"));
+
+    const bSlot = makeValidBundle();
+    bSlot.initial_supply.request.minContextSlot = 480_000_000;
+    const r2 = validateExt01Bundle(bSlot);
+    assert.equal(r2.classification, "BLOCKED");
+    assert.ok(r2.failures.some((f) => f.code === "unapproved_initial_supply_request_field"));
+  });
+
+  test("69. Unapproved extra field in final_supply.request -> BLOCKED (unapproved_final_supply_request_field)", () => {
+    const b = makeValidBundle();
+    b.final_supply.request.dataSlice = { offset: 0, length: 0 };
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "unapproved_final_supply_request_field"));
+  });
+
+  test("70. Unapproved extra field in page.request (dataSlice, encoding, changedSinceSlot) -> BLOCKED (unapproved_page_request_field)", () => {
+    for (const [field, val] of [
+      ["dataSlice", { offset: 0, length: 0 }],
+      ["encoding", "base64+zstd"],
+      ["changedSinceSlot", 480_000_000],
+    ]) {
+      const b = makeValidBundle();
+      b.pages[0].request[field] = val;
+      const res = validateExt01Bundle(b);
+      assert.equal(res.classification, "BLOCKED", `Expected BLOCKED for extra page.request.${field}`);
+      assert.ok(res.failures.some((f) => f.code === "unapproved_page_request_field"));
+    }
+  });
+});

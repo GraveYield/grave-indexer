@@ -34,6 +34,74 @@ const BASE58_MAP = new Map([...BASE58_ALPHABET].map((ch, idx) => [ch, idx]));
 const U64_MAX = (1n << 64n) - 1n;
 const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
 
+const ALLOWED_CONFIG_KEYS = new Set([
+  "cluster",
+  "expected_genesis_hash",
+  "provider",
+  "endpoint_secret_ref",
+  "method",
+  "commitment",
+  "pool_address",
+  "token_program",
+  "lp_mint",
+  "filters",
+  "with_context",
+  "min_context_slot",
+  "limit",
+  "max_pages",
+  "data_size_filter",
+]);
+
+const ALLOWED_ANCHOR_PROVENANCE_KEYS = new Set([
+  "method",
+  "commitment",
+  "lp_mint",
+  "response_context_slot",
+  "timestamp_utc",
+]);
+
+const ALLOWED_INITIAL_SUPPLY_REQUEST_KEYS = new Set([
+  "provider",
+  "method",
+  "lp_mint",
+  "commitment",
+]);
+
+const ALLOWED_FINAL_SUPPLY_REQUEST_KEYS = new Set([
+  "provider",
+  "method",
+  "lp_mint",
+  "commitment",
+  "minContextSlot",
+  "min_context_slot",
+]);
+
+const ALLOWED_PAGE_REQUEST_KEYS = new Set([
+  "provider",
+  "method",
+  "commitment",
+  "token_program",
+  "programId",
+  "lp_mint",
+  "filters",
+  "withContext",
+  "with_context",
+  "minContextSlot",
+  "min_context_slot",
+  "limit",
+  "paginationKey",
+  "pagination_key",
+]);
+
+function rejectUnknownKeys(obj, allowedSet, code, label, fail) {
+  for (const key of Object.keys(obj)) {
+    if (!allowedSet.has(key)) {
+      fail(code, `${label} contains unapproved field "${key}"`);
+    }
+  }
+}
+
+
 /** Decode a Base58 string to bytes; returns null if invalid. */
 export function decodeBase58(str) {
   if (typeof str !== "string" || str.length === 0) return null;
@@ -111,15 +179,14 @@ export function parseRawU64(val) {
 function isApprovedMintFilterList(filters) {
   if (!Array.isArray(filters) || filters.length !== 1) return false;
   const f = filters[0];
-  return (
-    Boolean(f) &&
-    typeof f === "object" &&
-    !Object.prototype.hasOwnProperty.call(f, "dataSize") &&
-    Boolean(f.memcmp) &&
-    typeof f.memcmp === "object" &&
-    f.memcmp.offset === 0 &&
-    f.memcmp.bytes === EXT01_CONSTANTS.LP_MINT
-  );
+  if (!f || typeof f !== "object" || Array.isArray(f)) return false;
+  const fKeys = Object.keys(f);
+  if (fKeys.length !== 1 || fKeys[0] !== "memcmp") return false;
+  const m = f.memcmp;
+  if (!m || typeof m !== "object" || Array.isArray(m)) return false;
+  const mKeys = Object.keys(m);
+  if (mKeys.length !== 2 || !mKeys.includes("offset") || !mKeys.includes("bytes")) return false;
+  return m.offset === 0 && m.bytes === EXT01_CONSTANTS.LP_MINT;
 }
 
 /**
@@ -245,6 +312,11 @@ function validateSupplyRequestEvidence(req, label, requiredMinContextSlot, fail)
     fail(missingCode, `${label} is missing required request metadata object`);
     return;
   }
+  const allowedKeys =
+    requiredMinContextSlot === undefined
+      ? ALLOWED_INITIAL_SUPPLY_REQUEST_KEYS
+      : ALLOWED_FINAL_SUPPLY_REQUEST_KEYS;
+  rejectUnknownKeys(req, allowedKeys, `unapproved_${label}_request_field`, `${label}.request`, fail);
   if (req.provider !== EXT01_CONSTANTS.PROVIDER) {
     fail(mismatchCode, `${label} request provider must be ${EXT01_CONSTANTS.PROVIDER}, got ${String(req.provider)}`);
   }
@@ -283,6 +355,7 @@ function validatePageRequestEvidence(req, pageNum, anchorSlot, expectedInputCurs
     fail("missing_page_request_metadata", `Page ${pageNum} is missing required request metadata object`);
     return;
   }
+  rejectUnknownKeys(req, ALLOWED_PAGE_REQUEST_KEYS, "unapproved_page_request_field", `Page ${pageNum} request`, fail);
   if (req.provider !== EXT01_CONSTANTS.PROVIDER) {
     fail("page_request_config_mismatch", `Page ${pageNum} request provider must be ${EXT01_CONSTANTS.PROVIDER}, got ${String(req.provider)}`);
   }
@@ -408,6 +481,10 @@ export function validateExt01Bundle(bundle, opts = {}) {
   if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) {
     fail("missing_config", "Complete bundle.config object is required");
   } else {
+    rejectUnknownKeys(cfg, ALLOWED_CONFIG_KEYS, "unapproved_config_field", "bundle.config", fail);
+    if (cfg.data_size_filter !== undefined && cfg.data_size_filter !== null) {
+      fail("prohibited_data_size_filter", `config.data_size_filter must be null or omitted, got ${String(cfg.data_size_filter)}`);
+    }
     if (cfg.cluster !== EXT01_CONSTANTS.NETWORK) {
       fail("invalid_cluster", `Expected cluster ${EXT01_CONSTANTS.NETWORK}, got ${String(cfg.cluster)}`);
     }
@@ -506,6 +583,7 @@ export function validateExt01Bundle(bundle, opts = {}) {
       "bundle.anchor_provenance is required (method, commitment, lp_mint, response_context_slot, timestamp_utc)",
     );
   } else {
+    rejectUnknownKeys(prov, ALLOWED_ANCHOR_PROVENANCE_KEYS, "unapproved_anchor_provenance_field", "bundle.anchor_provenance", fail);
     if (prov.method !== EXT01_CONSTANTS.SUPPLY_METHOD) {
       fail("invalid_anchor_provenance", `anchor_provenance.method must be ${EXT01_CONSTANTS.SUPPLY_METHOD}, got ${String(prov.method)}`);
     }
