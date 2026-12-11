@@ -15,12 +15,12 @@
 
 Complete before `2026-12-14T08:00:00Z` from the `GraveYield/grave-indexer` repository root:
 1. Verify and record `GraveYield/grave-indexer` revisions using the two-revision distinction:
-   - **Validator implementation revision (`validator_implementation_commit_sha`):** `47fb8179e005337987f8007b7ac65438bd067778` (the exact commit containing the reviewed, corrected `scripts/d1/ext01_offline_validator.mjs` and `scripts/d1/ext01_offline_validator.test.mjs`).
+   - **Validator implementation revision (`validator_implementation_commit_sha`):** `UNCOMMITTED_PENDING_OWNER_COMMIT` (record the exact commit SHA here after the owner commits the P1-corrected `scripts/d1/ext01_offline_validator.mjs` and `scripts/d1/ext01_offline_validator.test.mjs`).
    - **Execution checkout revision (`execution_checkout_commit_sha`):** The actual `git rev-parse HEAD` at the time of the EXT-01 operation, recorded at runtime in `reports/manifest.json` alongside `git branch --show-current`.
-   - Use a reviewed checkout containing the pinned validator implementation commit. If the execution checkout is later than `47fb8179e005337987f8007b7ac65438bd067778`, verify before starting that the implementation commit is an ancestor of `HEAD` and that neither validator file has changed since that commit:
+   - Use a reviewed checkout containing the pinned validator implementation commit. If the execution checkout is later than `<validator_implementation_commit_sha>`, verify before starting that the implementation commit is an ancestor of `HEAD` and that neither validator file has changed since that commit:
      ```bash
-     git merge-base --is-ancestor 47fb8179e005337987f8007b7ac65438bd067778 HEAD
-     git diff --quiet 47fb8179e005337987f8007b7ac65438bd067778 HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
+     git merge-base --is-ancestor <validator_implementation_commit_sha> HEAD
+     git diff --quiet <validator_implementation_commit_sha> HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
      ```
 2. Create an isolated evidence directory outside any git repo:
    ```bash
@@ -31,7 +31,7 @@ Complete before `2026-12-14T08:00:00Z` from the `GraveYield/grave-indexer` repos
    ```bash
    test -n "${SNAPSHOTTER_RPC_URL:-}" && echo "SNAPSHOTTER_RPC_URL=SET" || echo "SNAPSHOTTER_RPC_URL=UNSET"
    ```
-5. From the `GraveYield/grave-indexer` repository root, verify the offline validator CLI and 51-case test suite pass locally:
+5. From the `GraveYield/grave-indexer` repository root, verify the offline validator CLI and 59-case test suite pass locally:
    ```bash
    node scripts/d1/ext01_offline_validator.mjs --help
    node --test scripts/d1/ext01_offline_validator.test.mjs
@@ -83,7 +83,7 @@ For each page `p` (`1 <= p <= 20`):
 2. Verify HTTP `200` and no JSON-RPC `error`.
 3. Verify `result.context.slot >= anchor_slot`.
 4. Verify `result.value.accounts` is an array and `result.value` has `paginationKey` (`string` or `null`).
-5. Save redacted response to `raw/page_<p>.json` and log `page_index`, `input_paginationKey`, `returned_paginationKey`, `accounts.length`, `result.context.slot`, `totalResults` (if present), `count` (only if present), and UTC timestamps.
+5. Save the redacted response to `raw/page_<p>.json` **and** preserve the redacted per-page `request` metadata object (`provider`, `method`, `commitment`, `token_program`, `lp_mint`, `filters`, `withContext`, `minContextSlot`, `limit`, and `paginationKey`) inside each page entry of `reports/bundle.json` (in addition to logging `page_index`, `input_paginationKey`, `returned_paginationKey`, `accounts.length`, `result.context.slot`, `totalResults` if present, `count` only if present, and UTC timestamps).
 6. Fail closed (`BLOCKED`) immediately if:
    - `accounts.length === 0` and `paginationKey !== null` (empty-page anomaly)
    - `paginationKey !== null` and already seen (repeated/cyclic cursor)
@@ -116,13 +116,13 @@ Immediately after `paginationKey === null`:
 
 ## Phase 7 — Reconciliation & Offline Validation
 
-1. Assemble the redacted bundle JSON (including the complete `config` object and `anchor_provenance` from Phase 3) and run the offline validator from the `GraveYield/grave-indexer` repository root:
+1. Assemble the redacted `reports/bundle.json` containing the complete `config` object, `anchor_provenance` from Phase 3, and **mandatory per-page `request` metadata** (including `paginationKey` proving Page 1 starts with `null`/omitted and every subsequent page matches the preceding page's returned `paginationKey`), then run the offline validator from the `GraveYield/grave-indexer` repository root:
    ```bash
    node scripts/d1/ext01_offline_validator.mjs --input ~/ext01-evidence/2026-12-14-run/reports/bundle.json
    ```
 2. Verify exact `BigInt` equality:
    `sum(unique enumerated balances) == initial_supply_raw == final_supply_raw`.
-3. Any mismatch, missing/invalid config field, contradictory per-page request metadata, anchor provenance mismatch, or supply drift classifies the run as `BLOCKED`.
+3. Any mismatch, missing/invalid config field, missing/incomplete/contradictory per-page `request` metadata, broken cursor chain, anchor provenance mismatch, or supply drift classifies the run as `BLOCKED`.
 
 ---
 
@@ -140,8 +140,8 @@ Immediately after `paginationKey === null`:
 
 ## Phase 9 — Final Result Classification
 
-- **`PARTIALLY VERIFIED`** (maximum ceiling): All checks passed, `paginationKey === null` within `20` pages, `sum == initial == final`, inside `08:00–09:00 UTC`. Never classify as `VERIFIED` (multi-page enumeration is non-atomic).
-- **`BLOCKED`**: Any stop condition triggered, anomaly detected, page cap reached, mismatch, or window expired.
+- **`PARTIALLY VERIFIED`** (maximum ceiling): All checks passed, `paginationKey === null` within `20` pages, complete per-page request and cursor-chain evidence verified, `sum == initial == final`, inside `08:00–09:00 UTC`. Never classify as `VERIFIED` (multi-page enumeration is non-atomic).
+- **`BLOCKED`**: Any stop condition triggered, anomaly detected, page cap reached, missing/broken request or cursor-chain evidence, mismatch, or window expired.
 
 ---
 

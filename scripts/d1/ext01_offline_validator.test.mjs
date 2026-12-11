@@ -54,6 +54,42 @@ function makeAccountEntry({
   };
 }
 
+function makePageRequest({ anchorSlot = 480_000_000, paginationKey = null } = {}) {
+  const req = {
+    provider: EXT01_CONSTANTS.PROVIDER,
+    method: EXT01_CONSTANTS.METHOD,
+    commitment: EXT01_CONSTANTS.COMMITMENT,
+    token_program: EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID,
+    lp_mint: EXT01_CONSTANTS.LP_MINT,
+    filters: [{ memcmp: { offset: 0, bytes: EXT01_CONSTANTS.LP_MINT } }],
+    withContext: true,
+    minContextSlot: anchorSlot,
+    limit: EXT01_CONSTANTS.FROZEN_LIMIT,
+  };
+  if (paginationKey !== null) {
+    req.paginationKey = paginationKey;
+  } else {
+    req.paginationKey = null;
+  }
+  return req;
+}
+
+/**
+ * Attach valid sequential per-page request evidence to any custom page list
+ * that does not explicitly specify `request`, preserving cursor continuity.
+ */
+function attachDefaultPageRequests(pages, anchorSlot) {
+  let prevCursor = null;
+  return pages.map((p) => {
+    const withReq = p && typeof p === "object" && !Object.prototype.hasOwnProperty.call(p, "request")
+      ? { request: makePageRequest({ anchorSlot, paginationKey: prevCursor }), ...p }
+      : p;
+    const returned = p?.result?.value?.paginationKey;
+    prevCursor = typeof returned === "string" ? returned : null;
+    return withReq;
+  });
+}
+
 function makeValidBundle({
   anchorSlot = 480_000_000,
   totalSupply = "1500",
@@ -61,6 +97,33 @@ function makeValidBundle({
   finalSlot = 480_000_005,
   genesisHash = EXT01_CONSTANTS.MAINNET_GENESIS_HASH,
 } = {}) {
+  const resolvedPages = pages
+    ? attachDefaultPageRequests(pages, anchorSlot)
+    : [
+        {
+          request: makePageRequest({ anchorSlot, paginationKey: null }),
+          httpStatus: 200,
+          result: {
+            context: { slot: anchorSlot + 1 },
+            value: {
+              accounts: [makeAccountEntry({ pubkey: makePubkey(1), amount: 1000n, state: 1 })],
+              paginationKey: "cursor_p2",
+            },
+          },
+        },
+        {
+          request: makePageRequest({ anchorSlot, paginationKey: "cursor_p2" }),
+          httpStatus: 200,
+          result: {
+            context: { slot: anchorSlot + 2 },
+            value: {
+              accounts: [makeAccountEntry({ pubkey: makePubkey(2), amount: 500n, state: 1 })],
+              paginationKey: null,
+            },
+          },
+        },
+      ];
+
   return {
     authorization_id: EXT01_CONSTANTS.AUTH_ID,
     operator: EXT01_CONSTANTS.OPERATOR,
@@ -92,28 +155,7 @@ function makeValidBundle({
       httpStatus: 200,
       result: { context: { slot: anchorSlot }, value: { amount: totalSupply, decimals: 9 } },
     },
-    pages: pages ?? [
-      {
-        httpStatus: 200,
-        result: {
-          context: { slot: anchorSlot + 1 },
-          value: {
-            accounts: [makeAccountEntry({ pubkey: makePubkey(1), amount: 1000n, state: 1 })],
-            paginationKey: "cursor_p2",
-          },
-        },
-      },
-      {
-        httpStatus: 200,
-        result: {
-          context: { slot: anchorSlot + 2 },
-          value: {
-            accounts: [makeAccountEntry({ pubkey: makePubkey(2), amount: 500n, state: 1 })],
-            paginationKey: null,
-          },
-        },
-      },
-    ],
+    pages: resolvedPages,
     final_supply: {
       httpStatus: 200,
       result: { context: { slot: finalSlot }, value: { amount: totalSupply, decimals: 9 } },
@@ -755,6 +797,7 @@ describe("EXT-01 Offline Validator — Strict Config & Frozen Limits Regressions
   test("43. Contradictory per-page request metadata -> BLOCKED (page_request_config_mismatch)", () => {
     const b = makeValidBundle();
     b.pages[0].request = {
+      ...makePageRequest({ anchorSlot: 480_000_000, paginationKey: null }),
       provider: "alchemy",
       method: "getProgramAccounts",
       commitment: "confirmed",
@@ -867,5 +910,141 @@ describe("EXT-01 Offline Validator — Standardized Anchor-Slot Provenance Regre
     const res = validateExt01Bundle(b);
     assert.equal(res.classification, "BLOCKED");
     assert.ok(res.failures.some((f) => f.code === "final_supply_failed" && f.detail.includes("final_supply_slot_below_anchor")));
+  });
+});
+
+describe("EXT-01 Offline Validator — Mandatory Per-Page Request Evidence & Cursor-Chain Continuity", () => {
+  test("52. Missing page.request metadata -> BLOCKED (missing_page_request_metadata)", () => {
+    const b = makeValidBundle();
+    delete b.pages[0].request;
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "missing_page_request_metadata"));
+  });
+
+  test("53. Empty page.request ({}) -> BLOCKED (page_request_config_mismatch)", () => {
+    const b = makeValidBundle();
+    b.pages[0].request = {};
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "page_request_config_mismatch"));
+  });
+
+  test("54. Page request missing individual required fields -> BLOCKED (page_request_config_mismatch)", () => {
+    for (const field of ["provider", "method", "commitment", "token_program", "filters", "withContext", "minContextSlot", "limit"]) {
+      const b = makeValidBundle();
+      delete b.pages[0].request[field];
+      const res = validateExt01Bundle(b);
+      assert.equal(res.classification, "BLOCKED", `Expected BLOCKED when page.request.${field} is missing`);
+      assert.ok(
+        res.failures.some((f) => f.code === "page_request_config_mismatch"),
+        `Expected page_request_config_mismatch when page.request.${field} is missing`,
+      );
+    }
+  });
+
+  test("55. Page 1 with non-null input paginationKey -> BLOCKED (invalid_page1_input_cursor)", () => {
+    const b = makeValidBundle();
+    b.pages[0].request.paginationKey = "unexpected_initial_cursor";
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "invalid_page1_input_cursor"));
+  });
+
+  test("56. Page 2 missing or null input paginationKey -> BLOCKED (missing_or_invalid_input_cursor)", () => {
+    const bOmitted = makeValidBundle();
+    delete bOmitted.pages[1].request.paginationKey;
+    const r1 = validateExt01Bundle(bOmitted);
+    assert.equal(r1.classification, "BLOCKED");
+    assert.ok(r1.failures.some((f) => f.code === "missing_or_invalid_input_cursor"));
+
+    const bNull = makeValidBundle();
+    bNull.pages[1].request.paginationKey = null;
+    const r2 = validateExt01Bundle(bNull);
+    assert.equal(r2.classification, "BLOCKED");
+    assert.ok(r2.failures.some((f) => f.code === "missing_or_invalid_input_cursor"));
+  });
+
+  test("57. Page 2 input paginationKey mismatching Page 1 returned cursor -> BLOCKED (cursor_chain_mismatch)", () => {
+    const b = makeValidBundle();
+    b.pages[1].request.paginationKey = "wrong_cursor_p2";
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "cursor_chain_mismatch"));
+  });
+
+  test("58. Valid 3-page sequential cursor chain (null -> cur_2 -> cur_3 -> null) -> PARTIALLY VERIFIED", () => {
+    const anchorSlot = 480_000_000;
+    const b = makeValidBundle({
+      anchorSlot,
+      totalSupply: "1500",
+      pages: [
+        {
+          request: makePageRequest({ anchorSlot, paginationKey: null }),
+          httpStatus: 200,
+          result: {
+            context: { slot: anchorSlot + 1 },
+            value: { accounts: [makeAccountEntry({ pubkey: makePubkey(1), amount: 500n })], paginationKey: "cur_2" },
+          },
+        },
+        {
+          request: makePageRequest({ anchorSlot, paginationKey: "cur_2" }),
+          httpStatus: 200,
+          result: {
+            context: { slot: anchorSlot + 2 },
+            value: { accounts: [makeAccountEntry({ pubkey: makePubkey(2), amount: 500n })], paginationKey: "cur_3" },
+          },
+        },
+        {
+          request: makePageRequest({ anchorSlot, paginationKey: "cur_3" }),
+          httpStatus: 200,
+          result: {
+            context: { slot: anchorSlot + 3 },
+            value: { accounts: [makeAccountEntry({ pubkey: makePubkey(3), amount: 500n })], paginationKey: null },
+          },
+        },
+      ],
+    });
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "PARTIALLY VERIFIED");
+    assert.equal(res.pages_processed, 3);
+    assert.equal(res.unique_account_count, 3);
+  });
+
+  test("59. Broken cursor continuity on Page 3 (reusing cur_2 instead of cur_3) -> BLOCKED (cursor_chain_mismatch)", () => {
+    const anchorSlot = 480_000_000;
+    const b = makeValidBundle({
+      anchorSlot,
+      totalSupply: "1500",
+      pages: [
+        {
+          request: makePageRequest({ anchorSlot, paginationKey: null }),
+          httpStatus: 200,
+          result: {
+            context: { slot: anchorSlot + 1 },
+            value: { accounts: [makeAccountEntry({ pubkey: makePubkey(1), amount: 500n })], paginationKey: "cur_2" },
+          },
+        },
+        {
+          request: makePageRequest({ anchorSlot, paginationKey: "cur_2" }),
+          httpStatus: 200,
+          result: {
+            context: { slot: anchorSlot + 2 },
+            value: { accounts: [makeAccountEntry({ pubkey: makePubkey(2), amount: 500n })], paginationKey: "cur_3" },
+          },
+        },
+        {
+          request: makePageRequest({ anchorSlot, paginationKey: "cur_2" }),
+          httpStatus: 200,
+          result: {
+            context: { slot: anchorSlot + 3 },
+            value: { accounts: [makeAccountEntry({ pubkey: makePubkey(3), amount: 500n })], paginationKey: null },
+          },
+        },
+      ],
+    });
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "cursor_chain_mismatch"));
   });
 });

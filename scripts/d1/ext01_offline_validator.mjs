@@ -238,40 +238,74 @@ function validateSupplyResponse(resp, label, minSlot = null) {
   return { ok: true, amount, decimals, slot };
 }
 
-function validatePageRequestEvidence(req, pageNum, anchorSlot, fail) {
+/**
+ * Mandatory per-page request evidence and sequential cursor-chain validation.
+ * Every page must supply a complete request object proving the approved parameters
+ * and exact cursor continuity from the preceding page.
+ */
+function validatePageRequestEvidence(req, pageNum, anchorSlot, expectedInputCursor, fail) {
   if (!req || typeof req !== "object" || Array.isArray(req)) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request metadata must be an object`);
+    fail("missing_page_request_metadata", `Page ${pageNum} is missing required request metadata object`);
     return;
   }
-  if (req.provider !== undefined && req.provider !== EXT01_CONSTANTS.PROVIDER) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request provider ${String(req.provider)} !== ${EXT01_CONSTANTS.PROVIDER}`);
+  if (req.provider !== EXT01_CONSTANTS.PROVIDER) {
+    fail("page_request_config_mismatch", `Page ${pageNum} request provider must be ${EXT01_CONSTANTS.PROVIDER}, got ${String(req.provider)}`);
   }
-  if (req.method !== undefined && req.method !== EXT01_CONSTANTS.METHOD) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request method ${String(req.method)} !== ${EXT01_CONSTANTS.METHOD}`);
+  if (req.method !== EXT01_CONSTANTS.METHOD) {
+    fail("page_request_config_mismatch", `Page ${pageNum} request method must be ${EXT01_CONSTANTS.METHOD}, got ${String(req.method)}`);
   }
-  if (req.commitment !== undefined && req.commitment !== EXT01_CONSTANTS.COMMITMENT) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request commitment ${String(req.commitment)} !== ${EXT01_CONSTANTS.COMMITMENT}`);
+  if (req.commitment !== EXT01_CONSTANTS.COMMITMENT) {
+    fail("page_request_config_mismatch", `Page ${pageNum} request commitment must be ${EXT01_CONSTANTS.COMMITMENT}, got ${String(req.commitment)}`);
   }
   const tokenProgram = req.token_program ?? req.programId;
-  if (tokenProgram !== undefined && tokenProgram !== EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request token_program ${String(tokenProgram)} !== ${EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID}`);
+  if (tokenProgram !== EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID) {
+    fail(
+      "page_request_config_mismatch",
+      `Page ${pageNum} request token_program must be ${EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID}, got ${String(tokenProgram)}`,
+    );
   }
   if (req.lp_mint !== undefined && req.lp_mint !== EXT01_CONSTANTS.LP_MINT) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request lp_mint ${String(req.lp_mint)} !== ${EXT01_CONSTANTS.LP_MINT}`);
+    fail("page_request_config_mismatch", `Page ${pageNum} request lp_mint must be ${EXT01_CONSTANTS.LP_MINT}, got ${String(req.lp_mint)}`);
   }
   const withContext = req.withContext !== undefined ? req.withContext : req.with_context;
-  if (withContext !== undefined && withContext !== true) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request withContext must be true`);
+  if (withContext !== true) {
+    fail("page_request_config_mismatch", `Page ${pageNum} request withContext must be true, got ${String(withContext)}`);
   }
-  if (req.filters !== undefined && !isApprovedMintFilterList(req.filters)) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request filters contradict approved LP mint memcmp filter`);
+  if (!isApprovedMintFilterList(req.filters)) {
+    fail("page_request_config_mismatch", `Page ${pageNum} request filters must be exact LP mint memcmp at offset 0 with no dataSize filter`);
   }
-  if (req.limit !== undefined && req.limit !== EXT01_CONSTANTS.FROZEN_LIMIT) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request limit ${String(req.limit)} !== ${EXT01_CONSTANTS.FROZEN_LIMIT}`);
+  if (!Number.isInteger(req.limit) || req.limit !== EXT01_CONSTANTS.FROZEN_LIMIT) {
+    fail("page_request_config_mismatch", `Page ${pageNum} request limit must be ${EXT01_CONSTANTS.FROZEN_LIMIT}, got ${String(req.limit)}`);
   }
   const minContextSlot = req.minContextSlot !== undefined ? req.minContextSlot : req.min_context_slot;
-  if (minContextSlot !== undefined && anchorSlot !== null && minContextSlot !== anchorSlot) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request minContextSlot ${String(minContextSlot)} !== anchor_slot ${anchorSlot}`);
+  if (!Number.isSafeInteger(minContextSlot) || minContextSlot < 0) {
+    fail("page_request_config_mismatch", `Page ${pageNum} request minContextSlot must be a non-negative integer, got ${String(minContextSlot)}`);
+  } else if (anchorSlot !== null && minContextSlot !== anchorSlot) {
+    fail("page_request_config_mismatch", `Page ${pageNum} request minContextSlot (${minContextSlot}) !== anchor_slot (${anchorSlot})`);
+  }
+
+  // Sequential cursor-chain continuity
+  const hasCamel = Object.prototype.hasOwnProperty.call(req, "paginationKey");
+  const hasSnake = Object.prototype.hasOwnProperty.call(req, "pagination_key");
+  if (hasCamel && hasSnake && req.paginationKey !== req.pagination_key) {
+    fail("cursor_chain_mismatch", `Page ${pageNum} request has conflicting paginationKey and pagination_key`);
+    return;
+  }
+  const inputCursor = hasCamel ? req.paginationKey : hasSnake ? req.pagination_key : undefined;
+
+  if (pageNum === 1) {
+    if (inputCursor !== undefined && inputCursor !== null) {
+      fail("invalid_page1_input_cursor", `Page 1 request must have no input paginationKey (omitted or null), got ${String(inputCursor)}`);
+    }
+  } else {
+    if (typeof inputCursor !== "string" || inputCursor.trim() === "") {
+      fail("missing_or_invalid_input_cursor", `Page ${pageNum} request must supply non-empty string paginationKey from page ${pageNum - 1}`);
+    } else if (inputCursor !== expectedInputCursor) {
+      fail(
+        "cursor_chain_mismatch",
+        `Page ${pageNum} request paginationKey (${inputCursor}) does not match page ${pageNum - 1} returned paginationKey (${String(expectedInputCursor)})`,
+      );
+    }
   }
 }
 
@@ -498,9 +532,10 @@ export function validateExt01Bundle(bundle, opts = {}) {
         fail("malformed_provider_response", `Page ${pageNum} is not an object`);
         break;
       }
-      if (p.request !== undefined) {
-        validatePageRequestEvidence(p.request, pageNum, anchorSlot, fail);
-      }
+
+      // Mandatory per-page request evidence and sequential cursor-chain validation
+      validatePageRequestEvidence(p.request, pageNum, anchorSlot, lastCursor, fail);
+
       if (p.timeout === true) {
         fail("rpc_timeout", `Page ${pageNum} timed out`);
         break;

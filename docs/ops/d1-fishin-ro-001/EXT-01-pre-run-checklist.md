@@ -16,12 +16,12 @@
 
 ## 2. Repository & Code Revision Verification (Two-Revision Distinction)
 
-- [ ] **Validator implementation revision (`validator_implementation_commit_sha`):** `47fb8179e005337987f8007b7ac65438bd067778` (exact commit containing the corrected `scripts/d1/ext01_offline_validator.mjs` and `scripts/d1/ext01_offline_validator.test.mjs`).
+- [ ] **Validator implementation revision (`validator_implementation_commit_sha`):** `UNCOMMITTED_PENDING_OWNER_COMMIT` (pin the exact commit containing the P1-corrected `scripts/d1/ext01_offline_validator.mjs` and `scripts/d1/ext01_offline_validator.test.mjs` after the owner commits).
 - [ ] **Execution checkout revision (`execution_checkout_commit_sha`):** Record the actual runtime `git rev-parse HEAD` and `git branch --show-current` in `reports/manifest.json`.
 - [ ] **Ancestor & validator immutability check (when checkout is later than the pinned validator implementation commit):**
   ```bash
-  git merge-base --is-ancestor 47fb8179e005337987f8007b7ac65438bd067778 HEAD
-  git diff --quiet 47fb8179e005337987f8007b7ac65438bd067778 HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
+  git merge-base --is-ancestor <validator_implementation_commit_sha> HEAD
+  git diff --quiet <validator_implementation_commit_sha> HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
   ```
 - [ ] `GraveYield/graveyield-protocol` reference baseline recorded (`main @ b7291c5ad2c101e4ef9ed23a02bace33f5a7b9fb`, PR #155).
 - [ ] Confirm `git status` is clean and no evidence output directory resides inside a git-tracked path.
@@ -55,7 +55,7 @@
   ```bash
   node --test scripts/d1/ext01_offline_validator.test.mjs
   ```
-  Confirm all `51/51` tests pass locally prior to the window.
+  Confirm all `59/59` tests pass locally prior to the window.
 - [ ] **Schema alignment prerequisite:** Operator's redacted Helius `getProgramAccountsV2` probe request/response verified against `withContext: true` and `minContextSlot` envelope before issuing Page 1.
 
 ## 6. Explicit Stop Conditions (Halt Immediately -> `BLOCKED`)
@@ -67,7 +67,7 @@ Stop immediately and classify the run as `BLOCKED` if any of the following occur
 4. Missing or malformed `result.context.slot`, `result.value.accounts`, or `result.value.paginationKey`.
 5. Any page `result.context.slot < anchor_slot` or `final_slot < anchor_slot`, or any mismatch between `anchor_slot`, `min_context_slot`, `anchor_provenance.response_context_slot`, and `initial_supply.result.context.slot`.
 6. Empty page (`accounts.length === 0`) with non-null `paginationKey`.
-7. Repeated or cyclic `paginationKey`, or `page 20` returns non-null `paginationKey`.
+7. Repeated or cyclic `paginationKey`, broken cursor-chain continuity between a page's `request.paginationKey` and the previous page's returned `paginationKey`, non-null input cursor on Page 1, or `page 20` returning non-null `paginationKey`.
 8. Any duplicate token-account pubkey, wrong program owner, wrong LP mint, non-165-byte layout, `uninitialized` / invalid state, or invalid raw u64 amount.
 9. `sum(unique balances) != initial_supply_raw`, `sum(unique balances) != final_supply_raw`, or `initial_supply_raw != final_supply_raw`.
-10. Any missing, malformed, contradictory, or out-of-scope field in `config`, `anchor_provenance`, or per-page `request` metadata (including wrong provider, method, commitment, token program, LP mint, filters, `with_context`, `limit`, or `max_pages`).
+10. Any missing, empty, malformed, contradictory, or out-of-scope field in `config`, `anchor_provenance`, or mandatory per-page `request` metadata (including wrong provider, method, commitment, token program, LP mint, filters, `withContext`, `minContextSlot`, `limit`, or `max_pages`).
