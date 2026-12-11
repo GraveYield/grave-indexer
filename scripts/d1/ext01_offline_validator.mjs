@@ -27,7 +27,7 @@ export const EXT01_CONSTANTS = Object.freeze({
   // Keep empty and fail closed until explicit owner confirmation is recorded.
   APPROVED_HELIUS_HOSTNAMES: Object.freeze([]),
   APPROVED_HOSTNAME_REF: null,
-  PROVIDER_HOSTNAME_APPROVAL_STATUS: "UNAPPROVED_PENDING_OWNER_CONFIRMATION",
+  PROVIDER_HOSTNAME_APPROVAL_STATUS: "UNAPPROVED_PENDING_EXACT_HOSTNAME_STRING",
   GENESIS_METHOD: "getGenesisHash",
   METHOD: "getProgramAccountsV2",
   SUPPLY_METHOD: "getTokenSupply",
@@ -41,13 +41,13 @@ export const EXT01_CONSTANTS = Object.freeze({
   SPL_TOKEN_PROGRAM_ID: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
   SPL_TOKEN_ACCOUNT_SIZE: 165,
   SPL_TOKEN_MAX_DECIMALS: 255,
-  // Finding 3: 1000 and 20 appear in draft runbook PR #39 (f8d4986, explicitly non-amending),
-  // NOT in canonical D-1-FISHIN-RO-001-EXT-01 authorization (PR #36/#37).
-  // Fail closed operationally until a canonical owner approval reference is recorded.
-  PROPOSED_LIMIT: 1000,
-  PROPOSED_MAX_PAGES: 20,
-  APPROVED_PAGINATION_LIMITS_REF: null,
-  PAGINATION_LIMITS_APPROVAL_STATUS: "UNAPPROVED_PROPOSED_PENDING_OWNER_AMENDMENT",
+  // Finding 3 (RESOLVED via D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01):
+  // Owner explicitly approved limit=1000 and max_pages=20 in
+  // docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-amendment-01-2026-12-11.md.
+  APPROVED_LIMIT: 1000,
+  APPROVED_MAX_PAGES: 20,
+  APPROVED_PAGINATION_LIMITS_REF: "D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01",
+  PAGINATION_LIMITS_APPROVAL_STATUS: "OWNER_APPROVED_VIA_AMENDMENT_01",
 });
 
 const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -1211,22 +1211,34 @@ export function validateExt01Bundle(bundle, opts = {}) {
     };
   }
 
-  // Resolve governance approval policies for Finding 3 (pagination limits) and Finding 5 (Helius hostname).
-  // In default operational / CLI mode, both remain unapproved and fail closed.
-  const limitsPolicy =
-    opts.approvedPaginationLimits &&
-    typeof opts.approvedPaginationLimits === "object" &&
-    typeof opts.approvedPaginationLimits.approval_ref === "string" &&
-    opts.approvedPaginationLimits.approval_ref.trim() !== "" &&
-    Number.isInteger(opts.approvedPaginationLimits.limit) &&
-    opts.approvedPaginationLimits.limit >= 1 &&
-    Number.isInteger(opts.approvedPaginationLimits.max_pages) &&
-    opts.approvedPaginationLimits.max_pages >= 1
-      ? opts.approvedPaginationLimits
+  // Resolve governance approval policies:
+  // - Finding 3 (pagination limits): canonically owner-approved via D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01.
+  // - Finding 5 (Helius hostname): remains fail-closed until exact bare hostname string is confirmed.
+  const defaultLimitsPolicy =
+    EXT01_CONSTANTS.APPROVED_PAGINATION_LIMITS_REF !== null
+      ? {
+          approval_ref: EXT01_CONSTANTS.APPROVED_PAGINATION_LIMITS_REF,
+          limit: EXT01_CONSTANTS.APPROVED_LIMIT,
+          max_pages: EXT01_CONSTANTS.APPROVED_MAX_PAGES,
+        }
       : null;
 
-  const targetLimit = limitsPolicy ? limitsPolicy.limit : EXT01_CONSTANTS.PROPOSED_LIMIT;
-  const targetMaxPages = limitsPolicy ? limitsPolicy.max_pages : EXT01_CONSTANTS.PROPOSED_MAX_PAGES;
+  const limitsPolicy =
+    opts.approvedPaginationLimits === null
+      ? null
+      : opts.approvedPaginationLimits &&
+          typeof opts.approvedPaginationLimits === "object" &&
+          typeof opts.approvedPaginationLimits.approval_ref === "string" &&
+          opts.approvedPaginationLimits.approval_ref.trim() !== "" &&
+          Number.isInteger(opts.approvedPaginationLimits.limit) &&
+          opts.approvedPaginationLimits.limit >= 1 &&
+          Number.isInteger(opts.approvedPaginationLimits.max_pages) &&
+          opts.approvedPaginationLimits.max_pages >= 1
+        ? opts.approvedPaginationLimits
+        : defaultLimitsPolicy;
+
+  const targetLimit = limitsPolicy ? limitsPolicy.limit : EXT01_CONSTANTS.APPROVED_LIMIT;
+  const targetMaxPages = limitsPolicy ? limitsPolicy.max_pages : EXT01_CONSTANTS.APPROVED_MAX_PAGES;
 
   const hostnamePolicy =
     opts.approvedProviderHostname &&
@@ -1342,7 +1354,7 @@ export function validateExt01Bundle(bundle, opts = {}) {
   }
 
   // 2. Complete Approved Request Configuration Gate (fail closed on missing/mismatched fields)
-  let paginationLimitsApprovalStatus = EXT01_CONSTANTS.PAGINATION_LIMITS_APPROVAL_STATUS;
+  let paginationLimitsApprovalStatus = limitsPolicy ? "UNVERIFIED_OR_MISMATCHED" : "UNAPPROVED_PROPOSED_PENDING_OWNER_AMENDMENT";
   const cfg = bundle.config;
   if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) {
     fail("missing_config", "Complete bundle.config object is required");
@@ -1416,7 +1428,7 @@ export function validateExt01Bundle(bundle, opts = {}) {
     if (!limitsPolicy) {
       fail(
         "pagination_limits_unapproved",
-        `Numeric pagination limits (proposed limit=${EXT01_CONSTANTS.PROPOSED_LIMIT}, max_pages=${EXT01_CONSTANTS.PROPOSED_MAX_PAGES}) lack a canonical owner approval reference amending ${EXT01_CONSTANTS.AUTH_ID}`,
+        `Numeric pagination limits (limit=${EXT01_CONSTANTS.APPROVED_LIMIT}, max_pages=${EXT01_CONSTANTS.APPROVED_MAX_PAGES}) lack a canonical owner approval reference amending ${EXT01_CONSTANTS.AUTH_ID}`,
       );
     } else {
       if (typeof cfg.pagination_limits_approval_ref !== "string" || cfg.pagination_limits_approval_ref.trim() === "") {
@@ -1427,7 +1439,10 @@ export function validateExt01Bundle(bundle, opts = {}) {
           `config.pagination_limits_approval_ref "${cfg.pagination_limits_approval_ref}" does not match approved reference "${limitsPolicy.approval_ref}"`,
         );
       } else {
-        paginationLimitsApprovalStatus = "APPROVED_VIA_EXPLICIT_POLICY";
+        paginationLimitsApprovalStatus =
+          limitsPolicy === defaultLimitsPolicy
+            ? EXT01_CONSTANTS.PAGINATION_LIMITS_APPROVAL_STATUS
+            : "APPROVED_VIA_EXPLICIT_POLICY";
       }
     }
 

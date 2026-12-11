@@ -24,14 +24,11 @@ import {
 // Synthetic test-only governance policy options used strictly to exercise
 // non-governance validator invariants (reconciliation, cursors, layout, etc.).
 // These are NOT real owner approvals and are never embedded in EXT01_CONSTANTS.
-const SYNTHETIC_LIMITS_APPROVAL_REF = "TEST_SYNTHETIC_LIMITS_APPROVAL_NOT_REAL";
 const SYNTHETIC_HOSTNAME_APPROVAL_REF = "TEST_SYNTHETIC_HOSTNAME_APPROVAL_NOT_REAL";
+// Pagination limits (1000 / 20) are now canonically owner-approved via
+// D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01; only the exact bare Helius hostname
+// still requires a synthetic test policy until the owner enters the exact string.
 const SYNTHETIC_TEST_GOVERNANCE_OPTS = Object.freeze({
-  approvedPaginationLimits: Object.freeze({
-    approval_ref: SYNTHETIC_LIMITS_APPROVAL_REF,
-    limit: EXT01_CONSTANTS.PROPOSED_LIMIT,
-    max_pages: EXT01_CONSTANTS.PROPOSED_MAX_PAGES,
-  }),
   approvedProviderHostname: Object.freeze({
     approval_ref: SYNTHETIC_HOSTNAME_APPROVAL_REF,
     hostname: "mainnet.helius-rpc.com",
@@ -108,7 +105,7 @@ function makePageRequest({ anchorSlot = 480_000_000, paginationKey = null } = {}
     filters: [{ memcmp: { offset: 0, bytes: EXT01_CONSTANTS.LP_MINT } }],
     withContext: true,
     minContextSlot: anchorSlot,
-    limit: EXT01_CONSTANTS.PROPOSED_LIMIT,
+    limit: EXT01_CONSTANTS.APPROVED_LIMIT,
   };
   if (paginationKey !== null) {
     req.paginationKey = paginationKey;
@@ -211,9 +208,9 @@ function makeValidBundle({
       filters: [{ memcmp: { offset: 0, bytes: EXT01_CONSTANTS.LP_MINT } }],
       with_context: true,
       min_context_slot: anchorSlot,
-      limit: EXT01_CONSTANTS.PROPOSED_LIMIT,
-      max_pages: EXT01_CONSTANTS.PROPOSED_MAX_PAGES,
-      pagination_limits_approval_ref: SYNTHETIC_LIMITS_APPROVAL_REF,
+      limit: EXT01_CONSTANTS.APPROVED_LIMIT,
+      max_pages: EXT01_CONSTANTS.APPROVED_MAX_PAGES,
+      pagination_limits_approval_ref: EXT01_CONSTANTS.APPROVED_PAGINATION_LIMITS_REF,
     },
     genesis_hash: {
       request: { provider: EXT01_CONSTANTS.PROVIDER, method: EXT01_CONSTANTS.GENESIS_METHOD },
@@ -2002,18 +1999,23 @@ describe("EXT-01 Offline Validator — PR #43 Finding 2: Structured Genesis Oper
 });
 
 describe("EXT-01 Offline Validator — PR #43 Finding 3 & Finding 5: Unapproved Governance Defaults Fail Closed", () => {
-  test("100. Default operational mode (no owner approval refs in constants) fails closed for both pagination limits and Helius hostname", () => {
+  test("100. Default operational mode accepts Amendment 01 pagination limits (1000/20) and fails closed on missing exact Helius hostname string", () => {
     const b = makeValidBundle();
     const res = validateExt01Bundle(b);
     assert.equal(res.classification, "BLOCKED");
     assert.equal(res.valid, false);
-    assert.ok(res.failures.some((f) => f.code === "pagination_limits_unapproved"));
+    assert.equal(res.failures.some((f) => f.code === "pagination_limits_unapproved"), false);
     assert.ok(res.failures.some((f) => f.code === "provider_hostname_approval_missing"));
-    assert.equal(res.governance_approval_status.pagination_limits, "UNAPPROVED_PROPOSED_PENDING_OWNER_AMENDMENT");
-    assert.equal(res.governance_approval_status.provider_hostname, "UNAPPROVED_PENDING_OWNER_CONFIRMATION");
+    assert.equal(res.governance_approval_status.pagination_limits, "OWNER_APPROVED_VIA_AMENDMENT_01");
+    assert.equal(res.governance_approval_status.provider_hostname, "UNAPPROVED_PENDING_EXACT_HOSTNAME_STRING");
+
+    // Explicit null policy still fails closed with pagination_limits_unapproved
+    const resUnapproved = validateExt01Bundle(b, { approvedPaginationLimits: null });
+    assert.equal(resUnapproved.classification, "BLOCKED");
+    assert.ok(resUnapproved.failures.some((f) => f.code === "pagination_limits_unapproved"));
   });
 
-  test("101. CLI execution fails closed (exit code 1, BLOCKED) while canonical owner approvals remain missing", () => {
+  test("101. CLI execution passes Amendment 01 pagination gate and fails closed (exit code 1, BLOCKED) while exact Helius hostname string remains missing", () => {
     const dir = mkdtempSync(join(tmpdir(), "ext01-cli-"));
     try {
       const b = makeValidBundle();
@@ -2032,7 +2034,8 @@ describe("EXT-01 Offline Validator — PR #43 Finding 3 & Finding 5: Unapproved 
       assert.equal(exitCode, 1);
       const parsed = JSON.parse(stdout);
       assert.equal(parsed.classification, "BLOCKED");
-      assert.ok(parsed.failures.some((f) => f.code === "pagination_limits_unapproved"));
+      assert.equal(parsed.governance_approval_status.pagination_limits, "OWNER_APPROVED_VIA_AMENDMENT_01");
+      assert.equal(parsed.failures.some((f) => f.code === "pagination_limits_unapproved"), false);
       assert.ok(parsed.failures.some((f) => f.code === "provider_hostname_approval_missing"));
     } finally {
       rmSync(dir, { recursive: true, force: true });
