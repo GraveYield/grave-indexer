@@ -6,18 +6,28 @@
 // Helius `getProgramAccountsV2` FISHIN LP-token account enumeration bundles.
 // Zero network imports, zero RPC calls, zero credentials required.
 
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, normalize, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const EXT01_CONSTANTS = Object.freeze({
   AUTH_ID: "D-1-FISHIN-RO-001-EXT-01",
   OPERATOR: "sethoshi18",
+  EXECUTION_ENVIRONMENT: "owner-controlled Termux workspace",
+  WINDOW_START_UTC: "2026-12-14T08:00:00Z",
+  WINDOW_END_UTC: "2026-12-14T09:00:00Z",
+  WINDOW_START_MS: Date.UTC(2026, 11, 14, 8, 0, 0, 0),
+  WINDOW_END_MS: Date.UTC(2026, 11, 14, 9, 0, 0, 0),
   NETWORK: "solana:mainnet-beta",
   MAINNET_GENESIS_HASH: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
   PROVIDER: "helius",
+  ENDPOINT_SECRET_REF: "SNAPSHOTTER_RPC_URL",
+  ALLOWED_HELIUS_HOSTNAMES: Object.freeze(["mainnet.helius-rpc.com"]),
   METHOD: "getProgramAccountsV2",
   SUPPLY_METHOD: "getTokenSupply",
   COMMITMENT: "finalized",
+  ENCODING: "base64",
   POOL_ADDRESS: "B8XWXwV9gdt1VtCKEHW8TiwcVr6484z85dAajHUN28tP",
   AMM_PROGRAM_ID: "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8",
   BASE_MINT: "CwoUyDERehjuMVuPQdWFLrYKXahFWDxeoJC2gxNjtW1Z",
@@ -25,6 +35,7 @@ export const EXT01_CONSTANTS = Object.freeze({
   LP_MINT: "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB",
   SPL_TOKEN_PROGRAM_ID: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
   SPL_TOKEN_ACCOUNT_SIZE: 165,
+  SPL_TOKEN_MAX_DECIMALS: 255,
   FROZEN_LIMIT: 1000,
   FROZEN_MAX_PAGES: 20,
 });
@@ -32,7 +43,10 @@ export const EXT01_CONSTANTS = Object.freeze({
 const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const BASE58_MAP = new Map([...BASE58_ALPHABET].map((ch, idx) => [ch, idx]));
 const U64_MAX = (1n << 64n) - 1n;
-const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
+const ISO_UTC_PARTS_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?Z$/;
+const BARE_HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const SHA256_LINE_RE = /^([0-9a-f]{64})  (.+)$/;
+const SECRET_OR_URL_RE = /(?:https?:\/\/|api[-_]?key|token=|bearer\s|authorization\s*[:=]|[?&#@])/i;
 
 const ALLOWED_CONFIG_KEYS = new Set([
   "cluster",
@@ -41,6 +55,7 @@ const ALLOWED_CONFIG_KEYS = new Set([
   "endpoint_secret_ref",
   "method",
   "commitment",
+  "encoding",
   "pool_address",
   "token_program",
   "lp_mint",
@@ -52,6 +67,13 @@ const ALLOWED_CONFIG_KEYS = new Set([
   "data_size_filter",
 ]);
 
+const ALLOWED_PROVIDER_IDENTITY_KEYS = new Set([
+  "provider",
+  "endpoint_secret_ref",
+  "classification_method",
+  "endpoint_hostname",
+]);
+
 const ALLOWED_ANCHOR_PROVENANCE_KEYS = new Set([
   "method",
   "commitment",
@@ -60,6 +82,7 @@ const ALLOWED_ANCHOR_PROVENANCE_KEYS = new Set([
   "timestamp_utc",
 ]);
 
+// Canonical request schemas only — legacy/duplicate aliases are rejected fail-closed.
 const ALLOWED_INITIAL_SUPPLY_REQUEST_KEYS = new Set([
   "provider",
   "method",
@@ -73,34 +96,144 @@ const ALLOWED_FINAL_SUPPLY_REQUEST_KEYS = new Set([
   "lp_mint",
   "commitment",
   "minContextSlot",
-  "min_context_slot",
 ]);
 
 const ALLOWED_PAGE_REQUEST_KEYS = new Set([
   "provider",
   "method",
   "commitment",
+  "encoding",
   "token_program",
-  "programId",
   "lp_mint",
   "filters",
   "withContext",
-  "with_context",
   "minContextSlot",
-  "min_context_slot",
   "limit",
   "paginationKey",
-  "pagination_key",
 ]);
 
-function rejectUnknownKeys(obj, allowedSet, code, label, fail) {
+const ALLOWED_EVIDENCE_BINDING_KEYS = new Set([
+  "sha256sums_file",
+  "genesis_file",
+  "initial_supply_file",
+  "page_files",
+  "final_supply_file",
+]);
+
+const REJECTED_PAGE_REQUEST_ALIASES = Object.freeze({
+  programId: "token_program",
+  with_context: "withContext",
+  min_context_slot: "minContextSlot",
+  pagination_key: "paginationKey",
+});
+
+const REJECTED_FINAL_SUPPLY_ALIASES = Object.freeze({
+  min_context_slot: "minContextSlot",
+});
+
+function rejectUnknownKeys(obj, allowedSet, code, label, fail, aliasMap = null) {
   for (const key of Object.keys(obj)) {
+    if (aliasMap && Object.prototype.hasOwnProperty.call(aliasMap, key)) {
+      const canonical = aliasMap[key];
+      const hasCanonical = Object.prototype.hasOwnProperty.call(obj, canonical);
+      fail(
+        hasCanonical ? "conflicting_request_alias" : "non_canonical_request_alias",
+        `${label} uses disallowed alias "${key}" (canonical field is "${canonical}")`,
+      );
+      continue;
+    }
     if (!allowedSet.has(key)) {
       fail(code, `${label} contains unapproved field "${key}"`);
     }
   }
 }
 
+/**
+ * Strictly parse an ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SS[.fff...]Z`)
+ * and validate that it represents a real Gregorian calendar date and wall-clock time.
+ * Completely independent of machine local timezone.
+ * Returns UTC epoch milliseconds (number) or null if invalid.
+ */
+export function parseStrictUtcTimestampMs(ts) {
+  if (typeof ts !== "string") return null;
+  const m = ISO_UTC_PARTS_RE.exec(ts);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  const fracRaw = m[7] ?? "";
+
+  if (month < 1 || month > 12) return null;
+  if (day < 1 || day > 31) return null;
+  if (hour < 0 || hour > 23) return null;
+  if (minute < 0 || minute > 59) return null;
+  if (second < 0 || second > 59) return null;
+
+  const millis = fracRaw.length > 0 ? Number(fracRaw.slice(0, 3).padEnd(3, "0")) : 0;
+  const ms = Date.UTC(year, month - 1, day, hour, minute, second, millis);
+  if (!Number.isFinite(ms)) return null;
+
+  const d = new Date(ms);
+  if (
+    d.getUTCFullYear() !== year ||
+    d.getUTCMonth() !== month - 1 ||
+    d.getUTCDate() !== day ||
+    d.getUTCHours() !== hour ||
+    d.getUTCMinutes() !== minute ||
+    d.getUTCSeconds() !== second
+  ) {
+    return null;
+  }
+  return ms;
+}
+
+function isInsideApprovedWindow(ms) {
+  return ms >= EXT01_CONSTANTS.WINDOW_START_MS && ms < EXT01_CONSTANTS.WINDOW_END_MS;
+}
+
+function validateOperationTimestamps(obj, label, fail) {
+  if (!obj || typeof obj !== "object") {
+    return { ok: false, reqMs: null, respMs: null };
+  }
+  const reqMs = parseStrictUtcTimestampMs(obj.request_timestamp_utc);
+  const respMs = parseStrictUtcTimestampMs(obj.response_timestamp_utc);
+  let ok = true;
+
+  if (reqMs === null) {
+    fail("invalid_timestamp", `${label}.request_timestamp_utc must be a valid calendar UTC ISO-8601 timestamp, got ${String(obj.request_timestamp_utc)}`);
+    ok = false;
+  } else if (!isInsideApprovedWindow(reqMs)) {
+    fail(
+      "outside_execution_window",
+      `${label}.request_timestamp_utc (${obj.request_timestamp_utc}) is outside approved window [${EXT01_CONSTANTS.WINDOW_START_UTC}, ${EXT01_CONSTANTS.WINDOW_END_UTC})`,
+    );
+    ok = false;
+  }
+
+  if (respMs === null) {
+    fail("invalid_timestamp", `${label}.response_timestamp_utc must be a valid calendar UTC ISO-8601 timestamp, got ${String(obj.response_timestamp_utc)}`);
+    ok = false;
+  } else if (!isInsideApprovedWindow(respMs)) {
+    fail(
+      "outside_execution_window",
+      `${label}.response_timestamp_utc (${obj.response_timestamp_utc}) is outside approved window [${EXT01_CONSTANTS.WINDOW_START_UTC}, ${EXT01_CONSTANTS.WINDOW_END_UTC})`,
+    );
+    ok = false;
+  }
+
+  if (reqMs !== null && respMs !== null && reqMs > respMs) {
+    fail(
+      "non_monotonic_timestamp",
+      `${label}.request_timestamp_utc (${obj.request_timestamp_utc}) is after response_timestamp_utc (${obj.response_timestamp_utc})`,
+    );
+    ok = false;
+  }
+
+  return { ok, reqMs, respMs };
+}
 
 /** Decode a Base58 string to bytes; returns null if invalid. */
 export function decodeBase58(str) {
@@ -191,9 +324,9 @@ function isApprovedMintFilterList(filters) {
 
 /**
  * Validate and decode one SPL Token account record.
- * Supports:
- *   1. Raw base64 tuple `[base64String, "base64"]` (strict 165-byte SPL Token layout)
- *   2. `jsonParsed` object `{ parsed: { type: "account", info: { ... } } }`
+ * Strictly pinned to raw base64 tuple `[base64String, "base64"]` (165-byte SPL Token layout)
+ * with `account.executable === false`. Unbound `jsonParsed`, `base58`, or `base64+zstd`
+ * encodings are rejected fail-closed.
  */
 export function validateTokenAccountRecord(record, expectedLpMint = EXT01_CONSTANTS.LP_MINT) {
   if (!record || typeof record !== "object") {
@@ -210,68 +343,51 @@ export function validateTokenAccountRecord(record, expectedLpMint = EXT01_CONSTA
   if (acct.owner !== EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID) {
     return { ok: false, pubkey, reason: `wrong_program_owner:${String(acct.owner)}` };
   }
-
-  // Case 1: base64 tuple
-  if (Array.isArray(acct.data)) {
-    if (acct.data.length !== 2 || typeof acct.data[0] !== "string" || acct.data[1] !== "base64") {
-      return { ok: false, pubkey, reason: "malformed_base64_data_tuple" };
-    }
-    const raw = Buffer.from(acct.data[0], "base64");
-    if (raw.length === 0 || raw.toString("base64") !== acct.data[0].replace(/\s+/g, "")) {
-      return { ok: false, pubkey, reason: "invalid_base64_encoding" };
-    }
-    if (raw.length !== EXT01_CONSTANTS.SPL_TOKEN_ACCOUNT_SIZE) {
-      return {
-        ok: false,
-        pubkey,
-        reason: raw.length > EXT01_CONSTANTS.SPL_TOKEN_ACCOUNT_SIZE
-          ? `unsupported_account_data_length:${raw.length}`
-          : `malformed_token_account_layout:${raw.length}`,
-      };
-    }
-    const mint = encodeBase58(raw.subarray(0, 32));
-    if (mint !== expectedLpMint) {
-      return { ok: false, pubkey, reason: `wrong_lp_mint:${mint}` };
-    }
-    const tokenOwner = encodeBase58(raw.subarray(32, 64));
-    const amount = raw.readBigUInt64LE(64);
-    const stateByte = raw[108];
-    let state;
-    if (stateByte === 1) state = "initialized";
-    else if (stateByte === 2) state = "frozen";
-    else {
-      return { ok: false, pubkey, reason: `invalid_account_state:${stateByte}` };
-    }
-    return { ok: true, pubkey, tokenOwner, mint, state, amount };
+  if (acct.executable !== false) {
+    return {
+      ok: false,
+      pubkey,
+      reason: acct.executable === true ? "executable_token_account" : "missing_or_invalid_executable_flag",
+    };
   }
 
-  // Case 2: jsonParsed
-  if (acct.data && typeof acct.data === "object" && acct.data.parsed) {
-    const parsed = acct.data.parsed;
-    if (parsed.type !== "account" || !parsed.info || typeof parsed.info !== "object") {
-      return { ok: false, pubkey, reason: "malformed_parsed_token_account" };
-    }
-    const info = parsed.info;
-    if (Array.isArray(info.extensions) && info.extensions.length > 0) {
-      return { ok: false, pubkey, reason: "unsupported_token_extensions" };
-    }
-    if (info.mint !== expectedLpMint) {
-      return { ok: false, pubkey, reason: `wrong_lp_mint:${String(info.mint)}` };
-    }
-    if (!isValidPubkey(info.owner)) {
-      return { ok: false, pubkey, reason: "invalid_token_owner" };
-    }
-    if (info.state !== "initialized" && info.state !== "frozen") {
-      return { ok: false, pubkey, reason: `invalid_account_state:${String(info.state)}` };
-    }
-    const amount = parseRawU64(info.tokenAmount?.amount);
-    if (amount === null) {
-      return { ok: false, pubkey, reason: "invalid_raw_amount" };
-    }
-    return { ok: true, pubkey, tokenOwner: info.owner, mint: info.mint, state: info.state, amount };
+  // Strictly pinned raw base64 tuple only
+  if (!Array.isArray(acct.data)) {
+    return { ok: false, pubkey, reason: "unsupported_or_malformed_account_data" };
   }
-
-  return { ok: false, pubkey, reason: "unsupported_or_malformed_account_data" };
+  if (acct.data.length !== 2 || typeof acct.data[0] !== "string" || acct.data[1] !== EXT01_CONSTANTS.ENCODING) {
+    return { ok: false, pubkey, reason: "malformed_base64_data_tuple" };
+  }
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(acct.data[0]) || acct.data[0].length === 0 || acct.data[0].length % 4 !== 0) {
+    return { ok: false, pubkey, reason: "invalid_base64_encoding" };
+  }
+  const raw = Buffer.from(acct.data[0], "base64");
+  if (raw.length === 0 || raw.toString("base64") !== acct.data[0]) {
+    return { ok: false, pubkey, reason: "invalid_base64_encoding" };
+  }
+  if (raw.length !== EXT01_CONSTANTS.SPL_TOKEN_ACCOUNT_SIZE) {
+    return {
+      ok: false,
+      pubkey,
+      reason: raw.length > EXT01_CONSTANTS.SPL_TOKEN_ACCOUNT_SIZE
+        ? `unsupported_account_data_length:${raw.length}`
+        : `malformed_token_account_layout:${raw.length}`,
+    };
+  }
+  const mint = encodeBase58(raw.subarray(0, 32));
+  if (mint !== expectedLpMint) {
+    return { ok: false, pubkey, reason: `wrong_lp_mint:${mint}` };
+  }
+  const tokenOwner = encodeBase58(raw.subarray(32, 64));
+  const amount = raw.readBigUInt64LE(64);
+  const stateByte = raw[108];
+  let state;
+  if (stateByte === 1) state = "initialized";
+  else if (stateByte === 2) state = "frozen";
+  else {
+    return { ok: false, pubkey, reason: `invalid_account_state:${stateByte}` };
+  }
+  return { ok: true, pubkey, tokenOwner, mint, state, amount };
 }
 
 function validateSupplyResponse(resp, label, minSlot = null) {
@@ -281,7 +397,10 @@ function validateSupplyResponse(resp, label, minSlot = null) {
   if (resp.timeout === true) {
     return { ok: false, reason: `${label}_timeout` };
   }
-  if (typeof resp.httpStatus === "number" && resp.httpStatus !== 200) {
+  if (typeof resp.httpStatus !== "number" || !Number.isInteger(resp.httpStatus)) {
+    return { ok: false, reason: `${label}_missing_or_invalid_http_status` };
+  }
+  if (resp.httpStatus !== 200) {
     return { ok: false, reason: `${label}_http_error_${resp.httpStatus}` };
   }
   if (resp.error !== undefined && resp.error !== null) {
@@ -299,7 +418,7 @@ function validateSupplyResponse(resp, label, minSlot = null) {
     return { ok: false, reason: `${label}_invalid_supply_amount` };
   }
   const decimals = resp.result?.value?.decimals;
-  if (!Number.isInteger(decimals) || decimals < 0) {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > EXT01_CONSTANTS.SPL_TOKEN_MAX_DECIMALS) {
     return { ok: false, reason: `${label}_invalid_decimals` };
   }
   return { ok: true, amount, decimals, slot };
@@ -312,11 +431,11 @@ function validateSupplyRequestEvidence(req, label, requiredMinContextSlot, fail)
     fail(missingCode, `${label} is missing required request metadata object`);
     return;
   }
-  const allowedKeys =
-    requiredMinContextSlot === undefined
-      ? ALLOWED_INITIAL_SUPPLY_REQUEST_KEYS
-      : ALLOWED_FINAL_SUPPLY_REQUEST_KEYS;
-  rejectUnknownKeys(req, allowedKeys, `unapproved_${label}_request_field`, `${label}.request`, fail);
+  const isFinal = requiredMinContextSlot !== undefined;
+  const allowedKeys = isFinal ? ALLOWED_FINAL_SUPPLY_REQUEST_KEYS : ALLOWED_INITIAL_SUPPLY_REQUEST_KEYS;
+  const aliasMap = isFinal ? REJECTED_FINAL_SUPPLY_ALIASES : null;
+  rejectUnknownKeys(req, allowedKeys, `unapproved_${label}_request_field`, `${label}.request`, fail, aliasMap);
+
   if (req.provider !== EXT01_CONSTANTS.PROVIDER) {
     fail(mismatchCode, `${label} request provider must be ${EXT01_CONSTANTS.PROVIDER}, got ${String(req.provider)}`);
   }
@@ -329,33 +448,34 @@ function validateSupplyRequestEvidence(req, label, requiredMinContextSlot, fail)
   if (req.commitment !== EXT01_CONSTANTS.COMMITMENT) {
     fail(mismatchCode, `${label} request commitment must be ${EXT01_CONSTANTS.COMMITMENT}, got ${String(req.commitment)}`);
   }
-  if (requiredMinContextSlot !== undefined) {
-    const hasCamel = Object.prototype.hasOwnProperty.call(req, "minContextSlot");
-    const hasSnake = Object.prototype.hasOwnProperty.call(req, "min_context_slot");
-    if (hasCamel && hasSnake && req.minContextSlot !== req.min_context_slot) {
-      fail(mismatchCode, `${label} request has conflicting minContextSlot and min_context_slot`);
-      return;
-    }
-    const minContextSlot = hasCamel ? req.minContextSlot : hasSnake ? req.min_context_slot : undefined;
-    if (!Number.isSafeInteger(minContextSlot) || minContextSlot < 0) {
-      fail(mismatchCode, `${label} request minContextSlot must be a non-negative integer, got ${String(minContextSlot)}`);
-    } else if (requiredMinContextSlot !== null && minContextSlot !== requiredMinContextSlot) {
-      fail(mismatchCode, `${label} request minContextSlot (${minContextSlot}) !== anchor_slot (${requiredMinContextSlot})`);
+  if (isFinal) {
+    if (!Number.isSafeInteger(req.minContextSlot) || req.minContextSlot < 0) {
+      fail(mismatchCode, `${label} request minContextSlot must be a non-negative integer, got ${String(req.minContextSlot)}`);
+    } else if (requiredMinContextSlot !== null && req.minContextSlot !== requiredMinContextSlot) {
+      fail(mismatchCode, `${label} request minContextSlot (${req.minContextSlot}) !== anchor_slot (${requiredMinContextSlot})`);
     }
   }
 }
 
 /**
  * Mandatory per-page request evidence and sequential cursor-chain validation.
- * Every page must supply a complete request object proving the approved parameters
- * and exact cursor continuity from the preceding page.
+ * Every page must supply a complete canonical request object proving the approved
+ * parameters, pinned base64 encoding, and exact cursor continuity from the preceding page.
  */
 function validatePageRequestEvidence(req, pageNum, anchorSlot, expectedInputCursor, fail) {
   if (!req || typeof req !== "object" || Array.isArray(req)) {
     fail("missing_page_request_metadata", `Page ${pageNum} is missing required request metadata object`);
     return;
   }
-  rejectUnknownKeys(req, ALLOWED_PAGE_REQUEST_KEYS, "unapproved_page_request_field", `Page ${pageNum} request`, fail);
+  rejectUnknownKeys(
+    req,
+    ALLOWED_PAGE_REQUEST_KEYS,
+    "unapproved_page_request_field",
+    `Page ${pageNum} request`,
+    fail,
+    REJECTED_PAGE_REQUEST_ALIASES,
+  );
+
   if (req.provider !== EXT01_CONSTANTS.PROVIDER) {
     fail("page_request_config_mismatch", `Page ${pageNum} request provider must be ${EXT01_CONSTANTS.PROVIDER}, got ${String(req.provider)}`);
   }
@@ -365,19 +485,20 @@ function validatePageRequestEvidence(req, pageNum, anchorSlot, expectedInputCurs
   if (req.commitment !== EXT01_CONSTANTS.COMMITMENT) {
     fail("page_request_config_mismatch", `Page ${pageNum} request commitment must be ${EXT01_CONSTANTS.COMMITMENT}, got ${String(req.commitment)}`);
   }
-  const tokenProgram = req.token_program ?? req.programId;
-  if (tokenProgram !== EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID) {
+  if (req.encoding !== EXT01_CONSTANTS.ENCODING) {
+    fail("page_request_config_mismatch", `Page ${pageNum} request encoding must be ${EXT01_CONSTANTS.ENCODING}, got ${String(req.encoding)}`);
+  }
+  if (req.token_program !== EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID) {
     fail(
       "page_request_config_mismatch",
-      `Page ${pageNum} request token_program must be ${EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID}, got ${String(tokenProgram)}`,
+      `Page ${pageNum} request token_program must be ${EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID}, got ${String(req.token_program)}`,
     );
   }
   if (req.lp_mint !== EXT01_CONSTANTS.LP_MINT) {
     fail("page_request_config_mismatch", `Page ${pageNum} request lp_mint must be ${EXT01_CONSTANTS.LP_MINT}, got ${String(req.lp_mint)}`);
   }
-  const withContext = req.withContext !== undefined ? req.withContext : req.with_context;
-  if (withContext !== true) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request withContext must be true, got ${String(withContext)}`);
+  if (req.withContext !== true) {
+    fail("page_request_config_mismatch", `Page ${pageNum} request withContext must be true, got ${String(req.withContext)}`);
   }
   if (!isApprovedMintFilterList(req.filters)) {
     fail("page_request_config_mismatch", `Page ${pageNum} request filters must be exact LP mint memcmp at offset 0 with no dataSize filter`);
@@ -385,22 +506,14 @@ function validatePageRequestEvidence(req, pageNum, anchorSlot, expectedInputCurs
   if (!Number.isInteger(req.limit) || req.limit !== EXT01_CONSTANTS.FROZEN_LIMIT) {
     fail("page_request_config_mismatch", `Page ${pageNum} request limit must be ${EXT01_CONSTANTS.FROZEN_LIMIT}, got ${String(req.limit)}`);
   }
-  const minContextSlot = req.minContextSlot !== undefined ? req.minContextSlot : req.min_context_slot;
-  if (!Number.isSafeInteger(minContextSlot) || minContextSlot < 0) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request minContextSlot must be a non-negative integer, got ${String(minContextSlot)}`);
-  } else if (anchorSlot !== null && minContextSlot !== anchorSlot) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request minContextSlot (${minContextSlot}) !== anchor_slot (${anchorSlot})`);
+  if (!Number.isSafeInteger(req.minContextSlot) || req.minContextSlot < 0) {
+    fail("page_request_config_mismatch", `Page ${pageNum} request minContextSlot must be a non-negative integer, got ${String(req.minContextSlot)}`);
+  } else if (anchorSlot !== null && req.minContextSlot !== anchorSlot) {
+    fail("page_request_config_mismatch", `Page ${pageNum} request minContextSlot (${req.minContextSlot}) !== anchor_slot (${anchorSlot})`);
   }
 
-  // Sequential cursor-chain continuity
-  const hasCamel = Object.prototype.hasOwnProperty.call(req, "paginationKey");
-  const hasSnake = Object.prototype.hasOwnProperty.call(req, "pagination_key");
-  if (hasCamel && hasSnake && req.paginationKey !== req.pagination_key) {
-    fail("cursor_chain_mismatch", `Page ${pageNum} request has conflicting paginationKey and pagination_key`);
-    return;
-  }
-  const inputCursor = hasCamel ? req.paginationKey : hasSnake ? req.pagination_key : undefined;
-
+  // Sequential cursor-chain continuity (canonical paginationKey only)
+  const inputCursor = req.paginationKey;
   if (pageNum === 1) {
     if (inputCursor !== undefined && inputCursor !== null) {
       fail("invalid_page1_input_cursor", `Page 1 request must have no input paginationKey (omitted or null), got ${String(inputCursor)}`);
@@ -415,6 +528,187 @@ function validatePageRequestEvidence(req, pageNum, anchorSlot, expectedInputCurs
       );
     }
   }
+}
+
+function stableCanonicalJson(value) {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((v) => stableCanonicalJson(v)).join(",")}]`;
+  }
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableCanonicalJson(value[k])}`).join(",")}}`;
+}
+
+function resolveSafeEvidencePath(evidenceRootReal, relPath) {
+  if (typeof relPath !== "string" || relPath.trim() === "" || isAbsolute(relPath)) {
+    return null;
+  }
+  const norm = normalize(relPath).replace(/\\/g, "/");
+  if (norm === "." || norm === ".." || norm.startsWith("../") || norm.includes("/../")) {
+    return null;
+  }
+  const candidate = resolve(evidenceRootReal, norm);
+  const rel = relative(evidenceRootReal, candidate);
+  if (rel.startsWith("..") || isAbsolute(rel)) {
+    return null;
+  }
+  try {
+    const lst = lstatSync(candidate);
+    if (lst.isSymbolicLink() || !lst.isFile()) return null;
+    const real = realpathSync(candidate);
+    const realRel = relative(evidenceRootReal, real);
+    if (realRel.startsWith("..") || isAbsolute(realRel)) return null;
+    return { absPath: real, relPath: norm };
+  } catch {
+    return null;
+  }
+}
+
+function validateEvidenceBinding(bundle, evidenceDir, fail) {
+  if (typeof evidenceDir !== "string" || evidenceDir.trim() === "") {
+    fail("invalid_evidence_dir", "evidenceDir must be a non-empty directory path");
+    return { status: "VERIFICATION_FAILED", verified: false, verifiedFiles: 0 };
+  }
+  let rootReal;
+  try {
+    const st = statSync(evidenceDir);
+    if (!st.isDirectory()) {
+      fail("invalid_evidence_dir", "evidenceDir is not a directory");
+      return { status: "VERIFICATION_FAILED", verified: false, verifiedFiles: 0 };
+    }
+    rootReal = realpathSync(evidenceDir);
+  } catch {
+    fail("invalid_evidence_dir", "evidenceDir does not exist or is unreadable");
+    return { status: "VERIFICATION_FAILED", verified: false, verifiedFiles: 0 };
+  }
+
+  const binding = bundle.evidence_binding;
+  if (!binding || typeof binding !== "object" || Array.isArray(binding)) {
+    fail("missing_evidence_binding", "bundle.evidence_binding is required when verifying against --evidence-dir");
+    return { status: "VERIFICATION_FAILED", verified: false, verifiedFiles: 0 };
+  }
+  rejectUnknownKeys(binding, ALLOWED_EVIDENCE_BINDING_KEYS, "unapproved_evidence_binding_field", "bundle.evidence_binding", fail);
+
+  const sumsRel = binding.sha256sums_file ?? "hashes/SHA256SUMS";
+  const sumsResolved = resolveSafeEvidencePath(rootReal, sumsRel);
+  if (!sumsResolved) {
+    fail("missing_sha256sums", `SHA256SUMS file "${String(sumsRel)}" is missing, invalid, or outside evidenceDir`);
+    return { status: "VERIFICATION_FAILED", verified: false, verifiedFiles: 0 };
+  }
+
+  const shaMap = new Map();
+  let sumsRaw;
+  try {
+    sumsRaw = readFileSync(sumsResolved.absPath, "utf8");
+  } catch {
+    fail("invalid_sha256sums", "Failed to read SHA256SUMS file");
+    return { status: "VERIFICATION_FAILED", verified: false, verifiedFiles: 0 };
+  }
+
+  const lines = sumsRaw.split(/\r?\n/).filter((l) => l.length > 0);
+  if (lines.length === 0) {
+    fail("invalid_sha256sums", "SHA256SUMS file is empty");
+    return { status: "VERIFICATION_FAILED", verified: false, verifiedFiles: 0 };
+  }
+  for (const line of lines) {
+    const m = SHA256_LINE_RE.exec(line);
+    if (!m) {
+      fail("invalid_sha256sums", "Malformed line in SHA256SUMS");
+      continue;
+    }
+    const digest = m[1];
+    const rel = normalize(m[2]).replace(/\\/g, "/");
+    if (rel === sumsResolved.relPath) {
+      fail("invalid_sha256sums", "SHA256SUMS must not hash itself");
+      continue;
+    }
+    if (shaMap.has(rel)) {
+      fail("invalid_sha256sums", `Duplicate SHA256SUMS entry for ${rel}`);
+      continue;
+    }
+    shaMap.set(rel, digest);
+  }
+
+  // Verify every file listed in SHA256SUMS exists and matches its SHA-256 digest
+  let verifiedFiles = 0;
+  for (const [rel, expectedDigest] of shaMap.entries()) {
+    const resolved = resolveSafeEvidencePath(rootReal, rel);
+    if (!resolved) {
+      fail("missing_evidence_file", `Evidence file listed in SHA256SUMS is missing or unsafe: ${rel}`);
+      continue;
+    }
+    const actualDigest = createHash("sha256").update(readFileSync(resolved.absPath)).digest("hex");
+    if (actualDigest !== expectedDigest) {
+      fail("sha256_mismatch", `SHA-256 digest mismatch for ${rel}`);
+      continue;
+    }
+    verifiedFiles++;
+  }
+
+  const readAndBindJson = (relPath, label) => {
+    const resolved = resolveSafeEvidencePath(rootReal, relPath);
+    if (!resolved) {
+      fail("missing_evidence_file", `${label} file "${String(relPath)}" is missing or unsafe`);
+      return null;
+    }
+    if (!shaMap.has(resolved.relPath)) {
+      fail("missing_sha256_entry", `${label} file "${resolved.relPath}" is not covered by SHA256SUMS`);
+    }
+    try {
+      return JSON.parse(readFileSync(resolved.absPath, "utf8"));
+    } catch {
+      fail("malformed_evidence_json", `${label} file "${resolved.relPath}" is not valid JSON`);
+      return null;
+    }
+  };
+
+  // Bind genesis_hash
+  const genesisRaw = readAndBindJson(binding.genesis_file, "genesis_file");
+  if (genesisRaw !== null) {
+    const expectedGenesis = typeof bundle.genesis_hash === "string" ? bundle.genesis_hash : bundle.genesis_hash?.result;
+    const rawGenesis = typeof genesisRaw === "string" ? genesisRaw : genesisRaw?.result;
+    if (rawGenesis !== expectedGenesis) {
+      fail("evidence_payload_mismatch", "genesis_file payload does not match bundle.genesis_hash");
+    }
+  }
+
+  // Bind initial_supply
+  const initRaw = readAndBindJson(binding.initial_supply_file, "initial_supply_file");
+  if (initRaw !== null && bundle.initial_supply && typeof bundle.initial_supply === "object") {
+    if (stableCanonicalJson(initRaw.result) !== stableCanonicalJson(bundle.initial_supply.result)) {
+      fail("evidence_payload_mismatch", "initial_supply_file result does not match bundle.initial_supply.result");
+    }
+  }
+
+  // Bind every page
+  const pages = Array.isArray(bundle.pages) ? bundle.pages : [];
+  if (!Array.isArray(binding.page_files) || binding.page_files.length !== pages.length) {
+    fail(
+      "invalid_evidence_binding",
+      `evidence_binding.page_files length (${Array.isArray(binding.page_files) ? binding.page_files.length : "non-array"}) must equal bundle.pages.length (${pages.length})`,
+    );
+  } else {
+    for (let i = 0; i < pages.length; i++) {
+      const pageRaw = readAndBindJson(binding.page_files[i], `page_files[${i}]`);
+      if (pageRaw !== null && pages[i] && typeof pages[i] === "object") {
+        if (stableCanonicalJson(pageRaw.result) !== stableCanonicalJson(pages[i].result)) {
+          fail("evidence_payload_mismatch", `page_files[${i}] result does not match bundle.pages[${i}].result`);
+        }
+      }
+    }
+  }
+
+  // Bind final_supply
+  const finalRaw = readAndBindJson(binding.final_supply_file, "final_supply_file");
+  if (finalRaw !== null && bundle.final_supply && typeof bundle.final_supply === "object") {
+    if (stableCanonicalJson(finalRaw.result) !== stableCanonicalJson(bundle.final_supply.result)) {
+      fail("evidence_payload_mismatch", "final_supply_file result does not match bundle.final_supply.result");
+    }
+  }
+
+  return { status: "VERIFIED_AGAINST_RAW_EVIDENCE", verified: true, verifiedFiles };
 }
 
 /**
@@ -469,11 +763,63 @@ export function validateExt01Bundle(bundle, opts = {}) {
     }
   }
 
-  // 1. Metadata & Cluster Gate
+  // 1. Authorization, Operator, Execution Environment & Cluster Identity Gate
+  if (bundle.authorization_id !== EXT01_CONSTANTS.AUTH_ID) {
+    fail("invalid_authorization_id", `Expected authorization_id ${EXT01_CONSTANTS.AUTH_ID}, got ${String(bundle.authorization_id)}`);
+  }
+  if (bundle.operator !== EXT01_CONSTANTS.OPERATOR) {
+    fail("invalid_operator", `Expected operator ${EXT01_CONSTANTS.OPERATOR}, got ${String(bundle.operator)}`);
+  }
+  if (bundle.execution_environment !== EXT01_CONSTANTS.EXECUTION_ENVIRONMENT) {
+    fail(
+      "invalid_execution_environment",
+      `Expected execution_environment "${EXT01_CONSTANTS.EXECUTION_ENVIRONMENT}", got ${String(bundle.execution_environment)}`,
+    );
+  }
+
+  // Cluster identity gate (Mainnet-Beta genesis hash — distinct from provider identity)
   const genesis = bundle.genesis_hash;
+  if (genesis && typeof genesis === "object" && !Array.isArray(genesis)) {
+    if (typeof genesis.httpStatus !== "number" || !Number.isInteger(genesis.httpStatus) || genesis.httpStatus !== 200) {
+      fail("genesis_http_error", `genesis_hash object must have explicit httpStatus === 200, got ${String(genesis.httpStatus)}`);
+    }
+  }
   const genesisVal = typeof genesis === "string" ? genesis : genesis?.result;
   if (genesisVal !== EXT01_CONSTANTS.MAINNET_GENESIS_HASH) {
     fail("cluster_mismatch", `Expected Mainnet-Beta genesis ${EXT01_CONSTANTS.MAINNET_GENESIS_HASH}, got ${String(genesisVal)}`);
+  }
+
+  // Safe Provider Identity Gate (distinct from cluster genesis hash; no URLs or secrets permitted)
+  const pid = bundle.provider_identity;
+  if (!pid || typeof pid !== "object" || Array.isArray(pid)) {
+    fail("missing_provider_identity", "bundle.provider_identity is required (provider, endpoint_secret_ref, classification_method, endpoint_hostname)");
+  } else {
+    rejectUnknownKeys(pid, ALLOWED_PROVIDER_IDENTITY_KEYS, "unapproved_provider_identity_field", "bundle.provider_identity", fail);
+    if (pid.provider !== EXT01_CONSTANTS.PROVIDER) {
+      fail("invalid_provider_identity", `provider_identity.provider must be ${EXT01_CONSTANTS.PROVIDER}, got ${String(pid.provider)}`);
+    }
+    if (pid.endpoint_secret_ref !== EXT01_CONSTANTS.ENDPOINT_SECRET_REF) {
+      fail(
+        "invalid_provider_identity",
+        `provider_identity.endpoint_secret_ref must be ${EXT01_CONSTANTS.ENDPOINT_SECRET_REF}, got ${String(pid.endpoint_secret_ref)}`,
+      );
+    }
+    if (pid.classification_method !== "hostname_allowlist") {
+      fail(
+        "invalid_provider_identity",
+        `provider_identity.classification_method must be "hostname_allowlist", got ${String(pid.classification_method)}`,
+      );
+    }
+    if (typeof pid.endpoint_hostname !== "string" || pid.endpoint_hostname.trim() === "") {
+      fail("invalid_provider_identity", "provider_identity.endpoint_hostname must be a non-empty allowlisted Helius hostname");
+    } else if (SECRET_OR_URL_RE.test(pid.endpoint_hostname) || !BARE_HOSTNAME_RE.test(pid.endpoint_hostname)) {
+      fail("unsafe_endpoint_value", "provider_identity.endpoint_hostname must be a bare lowercase hostname with no URL scheme, path, query, or credentials");
+    } else if (!EXT01_CONSTANTS.ALLOWED_HELIUS_HOSTNAMES.includes(pid.endpoint_hostname)) {
+      fail(
+        "unapproved_provider_hostname",
+        `provider_identity.endpoint_hostname "${pid.endpoint_hostname}" is not in approved Helius allowlist (${EXT01_CONSTANTS.ALLOWED_HELIUS_HOSTNAMES.join(", ")})`,
+      );
+    }
   }
 
   // 2. Complete Approved Request Configuration Gate (fail closed on missing/mismatched fields)
@@ -499,6 +845,16 @@ export function validateExt01Bundle(bundle, opts = {}) {
     } else if (cfg.provider !== EXT01_CONSTANTS.PROVIDER) {
       fail("invalid_provider", `Expected provider ${EXT01_CONSTANTS.PROVIDER}, got ${cfg.provider}`);
     }
+    if (typeof cfg.endpoint_secret_ref !== "string" || cfg.endpoint_secret_ref.trim() === "") {
+      fail("missing_endpoint_secret_ref", `config.endpoint_secret_ref must be ${EXT01_CONSTANTS.ENDPOINT_SECRET_REF}`);
+    } else if (SECRET_OR_URL_RE.test(cfg.endpoint_secret_ref)) {
+      fail("unsafe_endpoint_value", "config.endpoint_secret_ref must be the secret reference name only, never a URL or credential");
+    } else if (cfg.endpoint_secret_ref !== EXT01_CONSTANTS.ENDPOINT_SECRET_REF) {
+      fail(
+        "invalid_endpoint_secret_ref",
+        `Expected endpoint_secret_ref ${EXT01_CONSTANTS.ENDPOINT_SECRET_REF}, got ${cfg.endpoint_secret_ref}`,
+      );
+    }
     if (typeof cfg.method !== "string" || cfg.method.trim() === "") {
       fail("missing_method", "config.method is required");
     } else if (cfg.method !== EXT01_CONSTANTS.METHOD) {
@@ -506,6 +862,9 @@ export function validateExt01Bundle(bundle, opts = {}) {
     }
     if (cfg.commitment !== EXT01_CONSTANTS.COMMITMENT) {
       fail("invalid_commitment", `Expected commitment ${EXT01_CONSTANTS.COMMITMENT}, got ${String(cfg.commitment)}`);
+    }
+    if (cfg.encoding !== EXT01_CONSTANTS.ENCODING) {
+      fail("invalid_encoding", `Expected encoding ${EXT01_CONSTANTS.ENCODING}, got ${String(cfg.encoding)}`);
     }
     if (cfg.token_program !== EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID) {
       fail("invalid_token_program", `Expected SPL Token program ${EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID}, got ${String(cfg.token_program)}`);
@@ -554,8 +913,10 @@ export function validateExt01Bundle(bundle, opts = {}) {
 
   // 3. Initial Supply & Standardized Anchor-Slot Provenance
   // Anchor slot MUST be derived strictly from initial finalized getTokenSupply result.context.slot.
+  let initTs = { ok: false, reqMs: null, respMs: null };
   if (bundle.initial_supply && typeof bundle.initial_supply === "object") {
     validateSupplyRequestEvidence(bundle.initial_supply.request, "initial_supply", undefined, fail);
+    initTs = validateOperationTimestamps(bundle.initial_supply, "initial_supply", fail);
   }
   const initSupply = validateSupplyResponse(bundle.initial_supply, "initial_supply", null);
   if (!initSupply.ok) {
@@ -599,8 +960,19 @@ export function validateExt01Bundle(bundle, opts = {}) {
         `anchor_provenance.response_context_slot (${String(prov.response_context_slot)}) must match initial getTokenSupply result.context.slot (${String(anchorSlot)})`,
       );
     }
-    if (typeof prov.timestamp_utc !== "string" || !ISO_UTC_RE.test(prov.timestamp_utc)) {
-      fail("invalid_anchor_provenance", `anchor_provenance.timestamp_utc must be a valid UTC ISO-8601 timestamp, got ${String(prov.timestamp_utc)}`);
+    const anchorTsMs = parseStrictUtcTimestampMs(prov.timestamp_utc);
+    if (anchorTsMs === null) {
+      fail("invalid_anchor_provenance", `anchor_provenance.timestamp_utc must be a valid calendar UTC ISO-8601 timestamp, got ${String(prov.timestamp_utc)}`);
+    } else if (!isInsideApprovedWindow(anchorTsMs)) {
+      fail(
+        "outside_execution_window",
+        `anchor_provenance.timestamp_utc (${prov.timestamp_utc}) is outside approved window [${EXT01_CONSTANTS.WINDOW_START_UTC}, ${EXT01_CONSTANTS.WINDOW_END_UTC})`,
+      );
+    } else if (initTs.reqMs !== null && initTs.respMs !== null && (anchorTsMs < initTs.reqMs || anchorTsMs > initTs.respMs)) {
+      fail(
+        "invalid_anchor_provenance",
+        `anchor_provenance.timestamp_utc (${prov.timestamp_utc}) must fall within initial_supply request/response interval`,
+      );
     }
   }
 
@@ -635,6 +1007,7 @@ export function validateExt01Bundle(bundle, opts = {}) {
   let minObservedSlot = null;
   let maxObservedSlot = null;
   let lastCursor = null;
+  let prevStepEndMs = initTs.respMs;
 
   if (Array.isArray(pages)) {
     for (let i = 0; i < pages.length; i++) {
@@ -649,14 +1022,28 @@ export function validateExt01Bundle(bundle, opts = {}) {
         break;
       }
 
-      // Mandatory per-page request evidence and sequential cursor-chain validation
+      // Mandatory per-page request evidence, window timestamps, and sequential cursor-chain validation
       validatePageRequestEvidence(p.request, pageNum, anchorSlot, lastCursor, fail);
+      const pageTs = validateOperationTimestamps(p, `pages[${i}]`, fail);
+      if (prevStepEndMs !== null && pageTs.reqMs !== null && pageTs.reqMs < prevStepEndMs) {
+        fail(
+          "non_monotonic_timestamp",
+          `Page ${pageNum} request_timestamp_utc (${p.request_timestamp_utc}) precedes previous operation response_timestamp_utc`,
+        );
+      }
+      if (pageTs.respMs !== null) {
+        prevStepEndMs = pageTs.respMs;
+      }
 
       if (p.timeout === true) {
         fail("rpc_timeout", `Page ${pageNum} timed out`);
         break;
       }
-      if (typeof p.httpStatus === "number" && p.httpStatus !== 200) {
+      if (typeof p.httpStatus !== "number" || !Number.isInteger(p.httpStatus)) {
+        fail("missing_or_invalid_http_status", `Page ${pageNum} must have explicit numeric httpStatus === 200, got ${String(p.httpStatus)}`);
+        break;
+      }
+      if (p.httpStatus !== 200) {
         fail("rpc_http_error", `Page ${pageNum} returned HTTP ${p.httpStatus}`);
         break;
       }
@@ -755,8 +1142,16 @@ export function validateExt01Bundle(bundle, opts = {}) {
   }
 
   // 5. Final Supply Read
+  let finalTs = { ok: false, reqMs: null, respMs: null };
   if (bundle.final_supply && typeof bundle.final_supply === "object") {
     validateSupplyRequestEvidence(bundle.final_supply.request, "final_supply", anchorSlot, fail);
+    finalTs = validateOperationTimestamps(bundle.final_supply, "final_supply", fail);
+    if (prevStepEndMs !== null && finalTs.reqMs !== null && finalTs.reqMs < prevStepEndMs) {
+      fail(
+        "non_monotonic_timestamp",
+        `final_supply.request_timestamp_utc (${bundle.final_supply.request_timestamp_utc}) precedes previous operation response_timestamp_utc`,
+      );
+    }
   }
   const finalSupply = validateSupplyResponse(
     bundle.final_supply,
@@ -767,10 +1162,11 @@ export function validateExt01Bundle(bundle, opts = {}) {
     fail("final_supply_failed", finalSupply.reason);
   }
 
-  // 6. Supply Reconciliation (BigInt exact)
+  // 6. Supply Reconciliation (BigInt exact + decimals reconciliation)
   let initialSupplyMatch = false;
   let finalSupplyMatch = false;
   let supplyDriftDetected = false;
+  let decimalsMatch = false;
 
   if (initSupply.ok) {
     initialSupplyMatch = totalEnumeratedSum === initSupply.amount;
@@ -784,9 +1180,33 @@ export function validateExt01Bundle(bundle, opts = {}) {
       fail("final_supply_mismatch", `Enumerated ${totalEnumeratedSum} !== final_supply ${finalSupply.amount}`);
     }
   }
-  if (initSupply.ok && finalSupply.ok && initSupply.amount !== finalSupply.amount) {
-    supplyDriftDetected = true;
-    fail("supply_drift", `initial_supply ${initSupply.amount} !== final_supply ${finalSupply.amount}`);
+  if (initSupply.ok && finalSupply.ok) {
+    if (initSupply.amount !== finalSupply.amount) {
+      supplyDriftDetected = true;
+      fail("supply_drift", `initial_supply ${initSupply.amount} !== final_supply ${finalSupply.amount}`);
+    }
+    decimalsMatch = initSupply.decimals === finalSupply.decimals;
+    if (!decimalsMatch) {
+      fail("supply_decimals_mismatch", `initial_supply decimals (${initSupply.decimals}) !== final_supply decimals (${finalSupply.decimals})`);
+    }
+  }
+
+  // 7. Optional Cryptographic Evidence-to-Bundle Binding (--evidence-dir)
+  let evidenceBindingStatus = "UNBOUND_STRUCTURAL_ONLY";
+  let evidenceAuthenticityVerified = false;
+  let verifiedEvidenceFileCount = 0;
+  if (opts.evidenceDir !== undefined) {
+    const beforeCount = failures.length;
+    const bindRes = validateEvidenceBinding(bundle, opts.evidenceDir, fail);
+    if (failures.length === beforeCount && bindRes.verified) {
+      evidenceBindingStatus = bindRes.status;
+      evidenceAuthenticityVerified = true;
+      verifiedEvidenceFileCount = bindRes.verifiedFiles;
+    } else {
+      evidenceBindingStatus = "VERIFICATION_FAILED";
+      evidenceAuthenticityVerified = false;
+      verifiedEvidenceFileCount = bindRes.verifiedFiles;
+    }
   }
 
   const passed = failures.length === 0 && paginationCompletedCleanly;
@@ -796,6 +1216,12 @@ export function validateExt01Bundle(bundle, opts = {}) {
   return {
     classification,
     valid: passed,
+    evidence_binding_status: evidenceBindingStatus,
+    evidence_authenticity_verified: evidenceAuthenticityVerified,
+    verified_evidence_file_count: verifiedEvidenceFileCount,
+    evidence_binding_notice: evidenceAuthenticityVerified
+      ? "Raw evidence files, SHA256SUMS digests, and bundle.json payloads were cryptographically verified."
+      : "Standalone bundle validation verified internal structure and reconciliation only; raw evidence files and SHA256SUMS were not cryptographically verified (pass --evidence-dir <dir> to verify raw-file bindings).",
     pagination_completed: paginationCompletedCleanly,
     pages_processed: Array.isArray(pages) ? pages.length : 0,
     limit: EXT01_CONSTANTS.FROZEN_LIMIT,
@@ -803,7 +1229,9 @@ export function validateExt01Bundle(bundle, opts = {}) {
     anchor_slot: anchorSlot,
     observed_slot_range: { min: minObservedSlot, max: maxObservedSlot },
     initial_supply_raw: initSupply.ok ? initSupply.amount.toString() : null,
+    initial_supply_decimals: initSupply.ok ? initSupply.decimals : null,
     final_supply_raw: finalSupply.ok ? finalSupply.amount.toString() : null,
+    final_supply_decimals: finalSupply.ok ? finalSupply.decimals : null,
     unique_account_count: seenPubkeys.size,
     duplicate_count: duplicatePubkeys.length,
     enumerated_sum_raw: totalEnumeratedSum.toString(),
@@ -817,6 +1245,7 @@ export function validateExt01Bundle(bundle, opts = {}) {
       initial_supply_match: initialSupplyMatch,
       final_supply_match: finalSupplyMatch,
       supply_drift_detected: supplyDriftDetected,
+      decimals_match: decimalsMatch,
     },
     non_atomic_notice:
       "Multi-page getProgramAccountsV2 enumeration is not an atomic snapshot; matching pre/post supply does not rule out transfers during pagination.",
@@ -827,10 +1256,12 @@ export function validateExt01Bundle(bundle, opts = {}) {
 function printUsage(stream = process.stdout) {
   stream.write(
     [
-      "Usage: node scripts/d1/ext01_offline_validator.mjs --input <bundle.json>",
+      "Usage: node scripts/d1/ext01_offline_validator.mjs --input <bundle.json> [--evidence-dir <dir>]",
       "       node scripts/d1/ext01_offline_validator.mjs --help",
       "",
       "Strictly offline validator for D-1-FISHIN-RO-001-EXT-01 enumeration bundles.",
+      "Without --evidence-dir, validates bundle structure and reconciliation only (UNBOUND_STRUCTURAL_ONLY).",
+      "With --evidence-dir, also verifies SHA256SUMS and binds raw evidence JSON files to bundle.json.",
       "Exit codes: 0 = PARTIALLY VERIFIED, 1 = BLOCKED, 2 = invalid CLI usage.",
       "",
     ].join("\n"),
@@ -849,9 +1280,18 @@ if (isMain) {
     printUsage(process.stderr);
     process.exit(2);
   }
+  const opts = {};
+  const evIdx = process.argv.indexOf("--evidence-dir");
+  if (evIdx !== -1) {
+    if (!process.argv[evIdx + 1]) {
+      printUsage(process.stderr);
+      process.exit(2);
+    }
+    opts.evidenceDir = process.argv[evIdx + 1];
+  }
   const rawText = readFileSync(process.argv[inputIdx + 1], "utf8");
   const bundle = JSON.parse(rawText);
-  const report = validateExt01Bundle(bundle);
+  const report = validateExt01Bundle(bundle, opts);
   console.log(JSON.stringify(report, null, 2));
   process.exit(report.classification === "PARTIALLY VERIFIED" ? 0 : 1);
 }

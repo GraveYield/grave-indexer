@@ -6,11 +6,16 @@
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync as readFileSyncCompat, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   EXT01_CONSTANTS,
   decodeBase58,
   encodeBase58,
+  parseStrictUtcTimestampMs,
   validateExt01Bundle,
 } from "./ext01_offline_validator.mjs";
 
@@ -40,6 +45,7 @@ function buildSplTokenAccountBase64({
 function makeAccountEntry({
   pubkey = makePubkey(1),
   owner = EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID,
+  executable = false,
   mint = EXT01_CONSTANTS.LP_MINT,
   amount = 500n,
   state = 1,
@@ -49,6 +55,7 @@ function makeAccountEntry({
     pubkey,
     account: {
       owner,
+      executable,
       data: [buildSplTokenAccountBase64({ mint, amount, state, size }), "base64"],
     },
   };
@@ -72,6 +79,7 @@ function makePageRequest({ anchorSlot = 480_000_000, paginationKey = null } = {}
     provider: EXT01_CONSTANTS.PROVIDER,
     method: EXT01_CONSTANTS.METHOD,
     commitment: EXT01_CONSTANTS.COMMITMENT,
+    encoding: EXT01_CONSTANTS.ENCODING,
     token_program: EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID,
     lp_mint: EXT01_CONSTANTS.LP_MINT,
     filters: [{ memcmp: { offset: 0, bytes: EXT01_CONSTANTS.LP_MINT } }],
@@ -91,15 +99,29 @@ function makePageRequest({ anchorSlot = 480_000_000, paginationKey = null } = {}
  * Attach valid sequential per-page request evidence to any custom page list
  * that does not explicitly specify `request`, preserving cursor continuity.
  */
+function formatUtcSec(offsetSec) {
+  const d = new Date(EXT01_CONSTANTS.WINDOW_START_MS + offsetSec * 1000);
+  return d.toISOString().replace(".000Z", "Z");
+}
+
 function attachDefaultPageRequests(pages, anchorSlot) {
   let prevCursor = null;
-  return pages.map((p) => {
-    const withReq = p && typeof p === "object" && !Object.prototype.hasOwnProperty.call(p, "request")
-      ? { request: makePageRequest({ anchorSlot, paginationKey: prevCursor }), ...p }
-      : p;
+  return pages.map((p, idx) => {
+    if (!p || typeof p !== "object") return p;
+    const baseSec = 120 + idx * 10;
+    const enriched = { ...p };
+    if (!Object.prototype.hasOwnProperty.call(enriched, "request")) {
+      enriched.request = makePageRequest({ anchorSlot, paginationKey: prevCursor });
+    }
+    if (!Object.prototype.hasOwnProperty.call(enriched, "request_timestamp_utc")) {
+      enriched.request_timestamp_utc = formatUtcSec(baseSec);
+    }
+    if (!Object.prototype.hasOwnProperty.call(enriched, "response_timestamp_utc")) {
+      enriched.response_timestamp_utc = formatUtcSec(baseSec + 2);
+    }
     const returned = p?.result?.value?.paginationKey;
     prevCursor = typeof returned === "string" ? returned : null;
-    return withReq;
+    return enriched;
   });
 }
 
@@ -115,6 +137,8 @@ function makeValidBundle({
     : [
         {
           request: makePageRequest({ anchorSlot, paginationKey: null }),
+          request_timestamp_utc: "2026-12-14T08:02:00Z",
+          response_timestamp_utc: "2026-12-14T08:02:02Z",
           httpStatus: 200,
           result: {
             context: { slot: anchorSlot + 1 },
@@ -126,6 +150,8 @@ function makeValidBundle({
         },
         {
           request: makePageRequest({ anchorSlot, paginationKey: "cursor_p2" }),
+          request_timestamp_utc: "2026-12-14T08:02:10Z",
+          response_timestamp_utc: "2026-12-14T08:02:12Z",
           httpStatus: 200,
           result: {
             context: { slot: anchorSlot + 2 },
@@ -140,12 +166,21 @@ function makeValidBundle({
   return {
     authorization_id: EXT01_CONSTANTS.AUTH_ID,
     operator: EXT01_CONSTANTS.OPERATOR,
+    execution_environment: EXT01_CONSTANTS.EXECUTION_ENVIRONMENT,
+    provider_identity: {
+      provider: EXT01_CONSTANTS.PROVIDER,
+      endpoint_secret_ref: EXT01_CONSTANTS.ENDPOINT_SECRET_REF,
+      classification_method: "hostname_allowlist",
+      endpoint_hostname: "mainnet.helius-rpc.com",
+    },
     config: {
       cluster: EXT01_CONSTANTS.NETWORK,
       expected_genesis_hash: EXT01_CONSTANTS.MAINNET_GENESIS_HASH,
       provider: EXT01_CONSTANTS.PROVIDER,
+      endpoint_secret_ref: EXT01_CONSTANTS.ENDPOINT_SECRET_REF,
       method: EXT01_CONSTANTS.METHOD,
       commitment: EXT01_CONSTANTS.COMMITMENT,
+      encoding: EXT01_CONSTANTS.ENCODING,
       pool_address: EXT01_CONSTANTS.POOL_ADDRESS,
       token_program: EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID,
       lp_mint: EXT01_CONSTANTS.LP_MINT,
@@ -166,12 +201,16 @@ function makeValidBundle({
     },
     initial_supply: {
       request: makeSupplyRequest(),
+      request_timestamp_utc: "2026-12-14T08:00:58Z",
+      response_timestamp_utc: "2026-12-14T08:01:00Z",
       httpStatus: 200,
       result: { context: { slot: anchorSlot }, value: { amount: totalSupply, decimals: 9 } },
     },
     pages: resolvedPages,
     final_supply: {
       request: makeSupplyRequest({ minContextSlot: anchorSlot }),
+      request_timestamp_utc: "2026-12-14T08:15:00Z",
+      response_timestamp_utc: "2026-12-14T08:15:02Z",
       httpStatus: 200,
       result: { context: { slot: finalSlot }, value: { amount: totalSupply, decimals: 9 } },
     },
@@ -464,7 +503,7 @@ describe("EXT-01 Offline Validator — Fail-Closed Test Matrix", () => {
     assert.equal(res.enumerated_sum_raw, "1500");
   });
 
-  test("14. Invalid raw amount (jsonParsed negative or non-integer) -> fail closed", () => {
+  test("14. Unbound jsonParsed account payload (even with valid fields) -> fail closed", () => {
     const b = makeValidBundle({
       pages: [
         {
@@ -477,6 +516,7 @@ describe("EXT-01 Offline Validator — Fail-Closed Test Matrix", () => {
                   pubkey: makePubkey(1),
                   account: {
                     owner: EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID,
+                    executable: false,
                     data: {
                       parsed: {
                         type: "account",
@@ -484,7 +524,7 @@ describe("EXT-01 Offline Validator — Fail-Closed Test Matrix", () => {
                           mint: EXT01_CONSTANTS.LP_MINT,
                           owner: makePubkey(99),
                           state: "initialized",
-                          tokenAmount: { amount: "-5" },
+                          tokenAmount: { amount: "1500" },
                         },
                       },
                     },
@@ -499,7 +539,9 @@ describe("EXT-01 Offline Validator — Fail-Closed Test Matrix", () => {
     });
     const res = validateExt01Bundle(b);
     assert.equal(res.classification, "BLOCKED");
-    assert.ok(res.failures.some((f) => f.code === "invalid_account_record" && f.detail.includes("invalid_raw_amount")));
+    assert.ok(
+      res.failures.some((f) => f.code === "invalid_account_record" && f.detail.includes("unsupported_or_malformed_account_data")),
+    );
   });
 
   test("15. Page slot below anchor -> fail closed", () => {
@@ -1143,7 +1185,7 @@ describe("EXT-01 Offline Validator — Mandatory Supply-Request Evidence Regress
 describe("EXT-01 Offline Validator — Strict Allowed-Key Enforcement (Reject Unapproved Extra Fields)", () => {
   test("66. Unapproved extra field in bundle.config -> BLOCKED (unapproved_config_field)", () => {
     const b = makeValidBundle();
-    b.config.encoding = "jsonParsed";
+    b.config.dataSlice = { offset: 0, length: 0 };
     const res = validateExt01Bundle(b);
     assert.equal(res.classification, "BLOCKED");
     assert.ok(res.failures.some((f) => f.code === "unapproved_config_field"));
@@ -1179,11 +1221,11 @@ describe("EXT-01 Offline Validator — Strict Allowed-Key Enforcement (Reject Un
     assert.ok(res.failures.some((f) => f.code === "unapproved_final_supply_request_field"));
   });
 
-  test("70. Unapproved extra field in page.request (dataSlice, encoding, changedSinceSlot) -> BLOCKED (unapproved_page_request_field)", () => {
+  test("70. Unapproved extra field in page.request (dataSlice, changedSinceSlot, extraFlag) -> BLOCKED (unapproved_page_request_field)", () => {
     for (const [field, val] of [
       ["dataSlice", { offset: 0, length: 0 }],
-      ["encoding", "base64+zstd"],
       ["changedSinceSlot", 480_000_000],
+      ["extraFlag", true],
     ]) {
       const b = makeValidBundle();
       b.pages[0].request[field] = val;
@@ -1191,5 +1233,426 @@ describe("EXT-01 Offline Validator — Strict Allowed-Key Enforcement (Reject Un
       assert.equal(res.classification, "BLOCKED", `Expected BLOCKED for extra page.request.${field}`);
       assert.ok(res.failures.some((f) => f.code === "unapproved_page_request_field"));
     }
+  });
+});
+
+describe("EXT-01 Offline Validator — Finding 1: Authorization, Operator, Environment & Execution Window", () => {
+  test("71. Missing or wrong authorization_id, operator, or execution_environment -> BLOCKED", () => {
+    const b1 = makeValidBundle();
+    b1.authorization_id = "D-1-FISHIN-RO-001";
+    const r1 = validateExt01Bundle(b1);
+    assert.equal(r1.classification, "BLOCKED");
+    assert.ok(r1.failures.some((f) => f.code === "invalid_authorization_id"));
+
+    const b2 = makeValidBundle();
+    b2.operator = "unauthorized-user";
+    const r2 = validateExt01Bundle(b2);
+    assert.equal(r2.classification, "BLOCKED");
+    assert.ok(r2.failures.some((f) => f.code === "invalid_operator"));
+
+    const b3 = makeValidBundle();
+    b3.execution_environment = "github-actions-runner";
+    const r3 = validateExt01Bundle(b3);
+    assert.equal(r3.classification, "BLOCKED");
+    assert.ok(r3.failures.some((f) => f.code === "invalid_execution_environment"));
+  });
+
+  test("72. Inclusive window start (08:00:00Z) passes; before 08:00:00Z or at/after 09:00:00Z -> BLOCKED", () => {
+    // Exact inclusive start passes
+    const bStart = makeValidBundle();
+    bStart.initial_supply.request_timestamp_utc = "2026-12-14T08:00:00Z";
+    bStart.initial_supply.response_timestamp_utc = "2026-12-14T08:00:01Z";
+    bStart.anchor_provenance.timestamp_utc = "2026-12-14T08:00:01Z";
+    assert.equal(validateExt01Bundle(bStart).classification, "PARTIALLY VERIFIED");
+
+    // 1 second before start -> BLOCKED
+    const bEarly = makeValidBundle();
+    bEarly.initial_supply.request_timestamp_utc = "2026-12-14T07:59:59Z";
+    const rEarly = validateExt01Bundle(bEarly);
+    assert.equal(rEarly.classification, "BLOCKED");
+    assert.ok(rEarly.failures.some((f) => f.code === "outside_execution_window"));
+
+    // Exact expiration 09:00:00Z is exclusive -> BLOCKED
+    const bExactEnd = makeValidBundle();
+    bExactEnd.final_supply.response_timestamp_utc = "2026-12-14T09:00:00Z";
+    const rExactEnd = validateExt01Bundle(bExactEnd);
+    assert.equal(rExactEnd.classification, "BLOCKED");
+    assert.ok(rExactEnd.failures.some((f) => f.code === "outside_execution_window"));
+
+    // Page after expiration -> BLOCKED
+    const bLatePage = makeValidBundle();
+    bLatePage.pages[1].response_timestamp_utc = "2026-12-14T09:00:01Z";
+    const rLatePage = validateExt01Bundle(bLatePage);
+    assert.equal(rLatePage.classification, "BLOCKED");
+    assert.ok(rLatePage.failures.some((f) => f.code === "outside_execution_window"));
+  });
+
+  test("73. Missing timestamps, request > response, or non-monotonic sequence -> BLOCKED", () => {
+    const bMissing = makeValidBundle();
+    delete bMissing.pages[0].request_timestamp_utc;
+    const r1 = validateExt01Bundle(bMissing);
+    assert.equal(r1.classification, "BLOCKED");
+    assert.ok(r1.failures.some((f) => f.code === "invalid_timestamp"));
+
+    const bReversed = makeValidBundle();
+    bReversed.pages[0].request_timestamp_utc = "2026-12-14T08:02:05Z";
+    bReversed.pages[0].response_timestamp_utc = "2026-12-14T08:02:02Z";
+    const r2 = validateExt01Bundle(bReversed);
+    assert.equal(r2.classification, "BLOCKED");
+    assert.ok(r2.failures.some((f) => f.code === "non_monotonic_timestamp"));
+
+    const bOutOfOrder = makeValidBundle();
+    bOutOfOrder.final_supply.request_timestamp_utc = "2026-12-14T08:02:01Z";
+    bOutOfOrder.final_supply.response_timestamp_utc = "2026-12-14T08:02:03Z";
+    const r3 = validateExt01Bundle(bOutOfOrder);
+    assert.equal(r3.classification, "BLOCKED");
+    assert.ok(r3.failures.some((f) => f.code === "non_monotonic_timestamp"));
+  });
+});
+
+describe("EXT-01 Offline Validator — Finding 2: Endpoint Secret Ref & Safe Provider Identity", () => {
+  test("74. Missing, wrong, or URL-leaking config.endpoint_secret_ref -> BLOCKED", () => {
+    const bMissing = makeValidBundle();
+    delete bMissing.config.endpoint_secret_ref;
+    assert.ok(validateExt01Bundle(bMissing).failures.some((f) => f.code === "missing_endpoint_secret_ref"));
+
+    const bAlchemy = makeValidBundle();
+    bAlchemy.config.endpoint_secret_ref = "GY_REVALIDATION_RPC_URL";
+    assert.ok(validateExt01Bundle(bAlchemy).failures.some((f) => f.code === "invalid_endpoint_secret_ref"));
+
+    const bUrl = makeValidBundle();
+    bUrl.config.endpoint_secret_ref = "https://mainnet.helius-rpc.com/?api-key=REDACTED";
+    assert.ok(validateExt01Bundle(bUrl).failures.some((f) => f.code === "unsafe_endpoint_value"));
+  });
+
+  test("75. Missing, disallowed, or URL-leaking provider_identity -> BLOCKED", () => {
+    const bMissing = makeValidBundle();
+    delete bMissing.provider_identity;
+    assert.ok(validateExt01Bundle(bMissing).failures.some((f) => f.code === "missing_provider_identity"));
+
+    const bAlchemyHost = makeValidBundle();
+    bAlchemyHost.provider_identity.endpoint_hostname = "solana-mainnet.g.alchemy.com";
+    assert.ok(validateExt01Bundle(bAlchemyHost).failures.some((f) => f.code === "unapproved_provider_hostname"));
+
+    const bUnconfirmedSubdomain = makeValidBundle();
+    bUnconfirmedSubdomain.provider_identity.endpoint_hostname = "custom-tenant.helius-rpc.com";
+    assert.ok(validateExt01Bundle(bUnconfirmedSubdomain).failures.some((f) => f.code === "unapproved_provider_hostname"));
+
+    const bUrlHost = makeValidBundle();
+    bUrlHost.provider_identity.endpoint_hostname = "https://mainnet.helius-rpc.com/?api-key=abc";
+    assert.ok(validateExt01Bundle(bUrlHost).failures.some((f) => f.code === "unsafe_endpoint_value"));
+
+    const bExtraKey = makeValidBundle();
+    bExtraKey.provider_identity.raw_url = "https://mainnet.helius-rpc.com";
+    assert.ok(validateExt01Bundle(bExtraKey).failures.some((f) => f.code === "unapproved_provider_identity_field"));
+  });
+});
+
+describe("EXT-01 Offline Validator — Finding 3: Reject Disallowed & Conflicting Request Aliases", () => {
+  test("76. Page request aliases (conflicting, null-fallback, or standalone) -> BLOCKED", () => {
+    // Valid canonical + conflicting alias
+    for (const [alias, badVal] of [
+      ["programId", "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"],
+      ["with_context", false],
+      ["min_context_slot", 479_000_000],
+      ["pagination_key", "wrong_cursor"],
+    ]) {
+      const b = makeValidBundle();
+      b.pages[0].request[alias] = badVal;
+      const res = validateExt01Bundle(b);
+      assert.equal(res.classification, "BLOCKED", `Expected BLOCKED for conflicting alias ${alias}`);
+      assert.ok(res.failures.some((f) => f.code === "conflicting_request_alias"));
+    }
+
+    // Null canonical + valid alias (previously silently bypassed via ??)
+    const bNullFallback = makeValidBundle();
+    bNullFallback.pages[0].request.token_program = null;
+    bNullFallback.pages[0].request.programId = EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID;
+    const rNull = validateExt01Bundle(bNullFallback);
+    assert.equal(rNull.classification, "BLOCKED");
+    assert.ok(rNull.failures.some((f) => f.code === "conflicting_request_alias"));
+
+    // Standalone legacy alias without canonical key
+    const bStandalone = makeValidBundle();
+    delete bStandalone.pages[0].request.withContext;
+    bStandalone.pages[0].request.with_context = true;
+    const rStand = validateExt01Bundle(bStandalone);
+    assert.equal(rStand.classification, "BLOCKED");
+    assert.ok(rStand.failures.some((f) => f.code === "non_canonical_request_alias"));
+  });
+
+  test("77. Final supply request min_context_slot alias (conflicting or standalone) -> BLOCKED", () => {
+    const bConf = makeValidBundle();
+    bConf.final_supply.request.min_context_slot = 123;
+    const r1 = validateExt01Bundle(bConf);
+    assert.equal(r1.classification, "BLOCKED");
+    assert.ok(r1.failures.some((f) => f.code === "conflicting_request_alias"));
+
+    const bStand = makeValidBundle();
+    delete bStand.final_supply.request.minContextSlot;
+    bStand.final_supply.request.min_context_slot = 480_000_000;
+    const r2 = validateExt01Bundle(bStand);
+    assert.equal(r2.classification, "BLOCKED");
+    assert.ok(r2.failures.some((f) => f.code === "non_canonical_request_alias"));
+  });
+});
+
+describe("EXT-01 Offline Validator — Finding 4: Explicit HTTP 200 Status Requirement", () => {
+  test("78. Missing, null, string, or non-200 httpStatus on initial_supply, pages, or final_supply -> BLOCKED", () => {
+    for (const badStatus of [undefined, null, "200", 201, 429, 500]) {
+      const bInit = makeValidBundle();
+      if (badStatus === undefined) delete bInit.initial_supply.httpStatus;
+      else bInit.initial_supply.httpStatus = badStatus;
+      assert.equal(validateExt01Bundle(bInit).classification, "BLOCKED", `initial_supply httpStatus=${String(badStatus)}`);
+
+      const bPage = makeValidBundle();
+      if (badStatus === undefined) delete bPage.pages[0].httpStatus;
+      else bPage.pages[0].httpStatus = badStatus;
+      assert.equal(validateExt01Bundle(bPage).classification, "BLOCKED", `page httpStatus=${String(badStatus)}`);
+
+      const bFinal = makeValidBundle();
+      if (badStatus === undefined) delete bFinal.final_supply.httpStatus;
+      else bFinal.final_supply.httpStatus = badStatus;
+      assert.equal(validateExt01Bundle(bFinal).classification, "BLOCKED", `final_supply httpStatus=${String(badStatus)}`);
+    }
+  });
+});
+
+describe("EXT-01 Offline Validator — Findings 5 & 6: Pinned base64 Encoding & Non-Executable Accounts", () => {
+  test("79. Missing or non-base64 encoding in config or page.request -> BLOCKED", () => {
+    for (const badEnc of [undefined, "jsonParsed", "base58", "base64+zstd"]) {
+      const bCfg = makeValidBundle();
+      if (badEnc === undefined) delete bCfg.config.encoding;
+      else bCfg.config.encoding = badEnc;
+      const r1 = validateExt01Bundle(bCfg);
+      assert.equal(r1.classification, "BLOCKED");
+      assert.ok(r1.failures.some((f) => f.code === "invalid_encoding"));
+
+      const bPage = makeValidBundle();
+      if (badEnc === undefined) delete bPage.pages[0].request.encoding;
+      else bPage.pages[0].request.encoding = badEnc;
+      const r2 = validateExt01Bundle(bPage);
+      assert.equal(r2.classification, "BLOCKED");
+      assert.ok(r2.failures.some((f) => f.code === "page_request_config_mismatch"));
+    }
+  });
+
+  test("80. Non-base64 data tuple (base58 / base64+zstd) or malformed base64 -> BLOCKED", () => {
+    const bZstd = makeValidBundle();
+    bZstd.pages[0].result.value.accounts[0].account.data[1] = "base64+zstd";
+    assert.equal(validateExt01Bundle(bZstd).classification, "BLOCKED");
+
+    const bBadB64 = makeValidBundle();
+    bBadB64.pages[0].result.value.accounts[0].account.data[0] = "!!!not-base64!!!";
+    const rBad = validateExt01Bundle(bBadB64);
+    assert.equal(rBad.classification, "BLOCKED");
+    assert.ok(rBad.failures.some((f) => f.code === "invalid_account_record" && f.detail.includes("invalid_base64_encoding")));
+  });
+
+  test("81. account.executable === true, missing, null, or non-boolean -> BLOCKED", () => {
+    for (const badExec of [true, undefined, null, "false", 0]) {
+      const b = makeValidBundle();
+      const acct = b.pages[0].result.value.accounts[0].account;
+      if (badExec === undefined) delete acct.executable;
+      else acct.executable = badExec;
+      const res = validateExt01Bundle(b);
+      assert.equal(res.classification, "BLOCKED", `Expected BLOCKED for executable=${String(badExec)}`);
+      assert.ok(res.failures.some((f) => f.code === "invalid_account_record"));
+    }
+  });
+});
+
+describe("EXT-01 Offline Validator — Finding 7: Supply Decimals Reconciliation", () => {
+  test("82. Mismatched, negative, non-integer, or >255 supply decimals -> BLOCKED", () => {
+    const bMismatch = makeValidBundle();
+    bMismatch.final_supply.result.value.decimals = 6;
+    const r1 = validateExt01Bundle(bMismatch);
+    assert.equal(r1.classification, "BLOCKED");
+    assert.ok(r1.failures.some((f) => f.code === "supply_decimals_mismatch"));
+
+    for (const badDec of [-1, 9.5, 256, "9", null]) {
+      const bBad = makeValidBundle();
+      bBad.initial_supply.result.value.decimals = badDec;
+      const rBad = validateExt01Bundle(bBad);
+      assert.equal(rBad.classification, "BLOCKED", `Expected BLOCKED for decimals=${String(badDec)}`);
+      assert.ok(rBad.failures.some((f) => f.code === "initial_supply_failed"));
+    }
+  });
+});
+
+describe("EXT-01 Offline Validator — Finding 11: Real Calendar UTC Timestamp Validation", () => {
+  test("83. parseStrictUtcTimestampMs rejects impossible calendar dates and non-UTC formats, accepts leap-year Feb 29", () => {
+    for (const badTs of [
+      "2026-02-29T08:00:00Z", // 2026 is not a leap year
+      "2026-04-31T08:00:00Z", // April has 30 days
+      "2026-13-01T08:00:00Z", // Month 13
+      "2026-00-10T08:00:00Z", // Month 0
+      "2026-12-14T24:00:00Z", // Hour 24
+      "2026-12-14T08:60:00Z", // Minute 60
+      "2026-12-14T08:00:60Z", // Second 60
+      "2026-12-14T08:00:00+00:00", // Non-Z offset
+      "2026-12-14T08:00:00", // Missing Z
+      "2026-12-14T08:00:00.Z", // Malformed fractional seconds
+    ]) {
+      assert.equal(parseStrictUtcTimestampMs(badTs), null, `Expected null for invalid timestamp ${badTs}`);
+    }
+
+    assert.equal(parseStrictUtcTimestampMs("2024-02-29T08:00:00Z"), Date.UTC(2024, 1, 29, 8, 0, 0, 0));
+    assert.equal(parseStrictUtcTimestampMs("2028-02-29T08:00:00.25Z"), Date.UTC(2028, 1, 29, 8, 0, 0, 250));
+    assert.equal(parseStrictUtcTimestampMs("2026-12-14T08:00:00Z"), EXT01_CONSTANTS.WINDOW_START_MS);
+  });
+
+  test("84. Bundle with impossible calendar timestamp (2026-02-29T08:01:00Z) -> BLOCKED", () => {
+    const b = makeValidBundle();
+    b.anchor_provenance.timestamp_utc = "2026-02-29T08:01:00Z";
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "invalid_anchor_provenance"));
+  });
+});
+
+describe("EXT-01 Offline Validator — Finding 10: Evidence-to-Bundle Cryptographic Binding", () => {
+  function buildBoundEvidenceFixture() {
+    const dir = mkdtempSync(join(tmpdir(), "ext01-bound-"));
+    mkdirSync(join(dir, "raw"), { recursive: true });
+    mkdirSync(join(dir, "logs"), { recursive: true });
+    mkdirSync(join(dir, "reports"), { recursive: true });
+    mkdirSync(join(dir, "hashes"), { recursive: true });
+
+    const b = makeValidBundle();
+    b.evidence_binding = {
+      sha256sums_file: "hashes/SHA256SUMS",
+      genesis_file: "raw/00_genesis_hash.json",
+      initial_supply_file: "raw/01_initial_supply.json",
+      page_files: ["raw/page_1.json", "raw/page_2.json"],
+      final_supply_file: "raw/99_final_supply.json",
+    };
+
+    const files = {
+      "raw/00_genesis_hash.json": JSON.stringify({ jsonrpc: "2.0", id: 1, result: b.genesis_hash }),
+      "raw/01_initial_supply.json": JSON.stringify({ jsonrpc: "2.0", id: 2, result: b.initial_supply.result }),
+      "raw/page_1.json": JSON.stringify({ jsonrpc: "2.0", id: 3, result: b.pages[0].result }),
+      "raw/page_2.json": JSON.stringify({ jsonrpc: "2.0", id: 4, result: b.pages[1].result }),
+      "raw/99_final_supply.json": JSON.stringify({ jsonrpc: "2.0", id: 5, result: b.final_supply.result }),
+      "reports/bundle.json": JSON.stringify(b, null, 2),
+    };
+
+    const sumLines = [];
+    for (const rel of Object.keys(files).sort()) {
+      const full = join(dir, rel);
+      writeFileSync(full, files[rel], "utf8");
+      const digest = createHash("sha256").update(Buffer.from(files[rel], "utf8")).digest("hex");
+      sumLines.push(`${digest}  ${rel}`);
+    }
+    writeFileSync(join(dir, "hashes/SHA256SUMS"), `${sumLines.join("\n")}\n`, "utf8");
+    return { dir, bundle: b };
+  }
+
+  test("85. Standalone validation without --evidence-dir explicitly reports UNBOUND_STRUCTURAL_ONLY", () => {
+    const res = validateExt01Bundle(makeValidBundle());
+    assert.equal(res.classification, "PARTIALLY VERIFIED");
+    assert.equal(res.evidence_binding_status, "UNBOUND_STRUCTURAL_ONLY");
+    assert.equal(res.evidence_authenticity_verified, false);
+  });
+
+  test("86. Valid bound evidence directory -> PARTIALLY VERIFIED with VERIFIED_AGAINST_RAW_EVIDENCE", () => {
+    const { dir, bundle } = buildBoundEvidenceFixture();
+    try {
+      const res = validateExt01Bundle(bundle, { evidenceDir: dir });
+      assert.equal(res.classification, "PARTIALLY VERIFIED");
+      assert.equal(res.evidence_binding_status, "VERIFIED_AGAINST_RAW_EVIDENCE");
+      assert.equal(res.evidence_authenticity_verified, true);
+      assert.equal(res.verified_evidence_file_count, 6);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("87. Tampered raw file (SHA-256 mismatch) -> BLOCKED (sha256_mismatch)", () => {
+    const { dir, bundle } = buildBoundEvidenceFixture();
+    try {
+      writeFileSync(join(dir, "raw/page_1.json"), JSON.stringify({ result: { tampered: true } }), "utf8");
+      const res = validateExt01Bundle(bundle, { evidenceDir: dir });
+      assert.equal(res.classification, "BLOCKED");
+      assert.equal(res.evidence_authenticity_verified, false);
+      assert.ok(res.failures.some((f) => f.code === "sha256_mismatch"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("88. Raw file payload mismatching bundle.json (even with updated SHA256SUMS) -> BLOCKED (evidence_payload_mismatch)", () => {
+    const { dir, bundle } = buildBoundEvidenceFixture();
+    try {
+      const altered = JSON.stringify({ jsonrpc: "2.0", id: 2, result: { context: { slot: 480_000_000 }, value: { amount: "9999", decimals: 9 } } });
+      writeFileSync(join(dir, "raw/01_initial_supply.json"), altered, "utf8");
+      // Recompute SHA256SUMS so hash passes, proving payload binding catches the mismatch
+      const newDigest = createHash("sha256").update(Buffer.from(altered, "utf8")).digest("hex");
+      const sumsPath = join(dir, "hashes/SHA256SUMS");
+      const updatedSums = readFileSyncCompat(sumsPath, "utf8").replace(/^[0-9a-f]{64}  raw\/01_initial_supply\.json$/m, `${newDigest}  raw/01_initial_supply.json`);
+      writeFileSync(sumsPath, updatedSums, "utf8");
+
+      const res = validateExt01Bundle(bundle, { evidenceDir: dir });
+      assert.equal(res.classification, "BLOCKED");
+      assert.ok(res.failures.some((f) => f.code === "evidence_payload_mismatch"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("89. Missing raw file or missing SHA256SUMS entry -> BLOCKED", () => {
+    const { dir, bundle } = buildBoundEvidenceFixture();
+    try {
+      rmSync(join(dir, "raw/99_final_supply.json"));
+      const res = validateExt01Bundle(bundle, { evidenceDir: dir });
+      assert.equal(res.classification, "BLOCKED");
+      assert.ok(res.failures.some((f) => f.code === "missing_evidence_file"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("90. Missing SHA256SUMS entry, path traversal, or self-hashed SHA256SUMS -> BLOCKED", () => {
+    const { dir, bundle } = buildBoundEvidenceFixture();
+    try {
+      // Remove raw/page_2.json from SHA256SUMS while keeping the file on disk
+      const sumsPath = join(dir, "hashes/SHA256SUMS");
+      const orig = readFileSyncCompat(sumsPath, "utf8");
+      writeFileSync(sumsPath, orig.replace(/^.*raw\/page_2\.json\n/m, ""), "utf8");
+      const r1 = validateExt01Bundle(bundle, { evidenceDir: dir });
+      assert.equal(r1.classification, "BLOCKED");
+      assert.ok(r1.failures.some((f) => f.code === "missing_sha256_entry"));
+
+      // Self-hashed SHA256SUMS -> BLOCKED
+      const selfLine = `${"0".repeat(64)}  hashes/SHA256SUMS\n`;
+      writeFileSync(sumsPath, orig + selfLine, "utf8");
+      const r2 = validateExt01Bundle(bundle, { evidenceDir: dir });
+      assert.equal(r2.classification, "BLOCKED");
+      assert.ok(r2.failures.some((f) => f.code === "invalid_sha256sums"));
+
+      // Path traversal in evidence_binding -> BLOCKED
+      writeFileSync(sumsPath, orig, "utf8");
+      const bTrav = structuredClone(bundle);
+      bTrav.evidence_binding.genesis_file = "../outside.json";
+      const r3 = validateExt01Bundle(bTrav, { evidenceDir: dir });
+      assert.equal(r3.classification, "BLOCKED");
+      assert.ok(r3.failures.some((f) => f.code === "missing_evidence_file"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("91. Object genesis_hash with non-200 httpStatus and anchor_provenance outside initial_supply interval -> BLOCKED", () => {
+    const bGen = makeValidBundle();
+    bGen.genesis_hash = { httpStatus: 500, result: EXT01_CONSTANTS.MAINNET_GENESIS_HASH };
+    const rGen = validateExt01Bundle(bGen);
+    assert.equal(rGen.classification, "BLOCKED");
+    assert.ok(rGen.failures.some((f) => f.code === "genesis_http_error"));
+
+    const bAnchorTs = makeValidBundle();
+    bAnchorTs.anchor_provenance.timestamp_utc = "2026-12-14T08:05:00Z";
+    const rAnchor = validateExt01Bundle(bAnchorTs);
+    assert.equal(rAnchor.classification, "BLOCKED");
+    assert.ok(rAnchor.failures.some((f) => f.code === "invalid_anchor_provenance"));
   });
 });
