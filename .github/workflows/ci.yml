@@ -1,5 +1,16 @@
 name: ci
 
+# Category A — Strictly Local Pull-Request and Main-Push CI.
+#
+# Owner decision: automatic public Devnet RPC access in pull-request CI is
+# NOT authorized. This shared workflow performs zero public-cluster RPC
+# requests (no Devnet, Testnet, or Mainnet endpoints, no secrets, and no
+# simulation or state-changing activity).
+#
+# Read-only public Devnet smoke is isolated in the separate manual-only
+# workflow `.github/workflows/devnet-evidence-smoke.yml` (`workflow_dispatch`
+# only, subject to separate owner authorization).
+
 on:
   push:
     branches: [main]
@@ -33,27 +44,3 @@ jobs:
         run: pnpm exec tsc -p tsconfig.typecheck.json --noEmit
       - name: Offline test battery (unit + integration)
         run: pnpm run test:offline
-
-  devnet-smoke:
-    name: devnet evidence-path smoke (read-only + simulation)
-    runs-on: ubuntu-latest
-    needs: build-and-test
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7
-        with:
-          submodules: recursive
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # actions/setup-node v7
-        with:
-          node-version: 24
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # pnpm/action-setup v6
-        with:
-          version: 9
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run build:sdk
-      # Mirrors the protocol repo's convention: the smoke runs in
-      # push-triggered CI with the public devnet endpoint. Read-only RPC
-      # plus simulateTransaction — no keys, no state mutations, no funding.
-      - name: Devnet evidence-path smoke
-        run: pnpm run smoke:devnet
-        env:
-          DEVNET_RPC_URL: https://api.devnet.solana.com

@@ -312,6 +312,10 @@ export async function runEvidencePathVerification(opts: {
   /** STRICT opt-in: request a devnet airdrop for an unfunded payer.
    *  Default false — read-only runs never mutate external state. */
   allowFaucet?: boolean;
+  /** When false, strictly disables payer resolution, balance checks,
+   *  airdrops, and all program-level `simulateTransaction` paths so only
+   *  read-only RPC calls (`getAccountInfo`, `getSlot`) are reachable. */
+  allowSimulation?: boolean;
   /** Injected clock for deterministic verifier tests. */
   nowUnixSeconds?: number;
 }): Promise<EvidencePathReport> {
@@ -363,7 +367,18 @@ export async function runEvidencePathVerification(opts: {
   // =====================================================================
   let payerFunded = false;
   let payerAddress = "";
-  if (deploymentState.classification !== "ready") {
+  if (opts.allowSimulation === false) {
+    cases.push({
+      caseId: "program-level-batch",
+      layer: "program-live",
+      description:
+        "Program-level attestation cases (6024/6025/6026 live) — SKIPPED: strictly read-only mode (allowSimulation: false; payer resolution, faucet, and simulateTransaction are disabled).",
+      expectation: { result: "reject", errorFamily: "custom" },
+      observed: { note: "skipped — read-only mode (allowSimulation: false)" },
+      pass: true,
+      skipped: true,
+    });
+  } else if (deploymentState.classification !== "ready") {
     const reason = deploymentNotReadyReason(deploymentState);
     cases.push({
       caseId: "program-level-batch",

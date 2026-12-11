@@ -1,0 +1,76 @@
+name: devnet-evidence-smoke
+
+# Separate Manual-Only Public Devnet Read-Only Smoke Workflow.
+#
+# TRIGGER: `workflow_dispatch` ONLY. Never triggered automatically by
+# `pull_request`, `push`, `schedule`, or `repository_dispatch`.
+#
+# AUTHORIZATION NOTICE:
+# - An operator acknowledgement input is a deliberate-execution safeguard,
+#   NOT a substitute for separate protocol-owner authorization.
+# - Do NOT dispatch this workflow unless separate owner authorization for
+#   public Devnet read-only verification exists.
+# - Devnet authorization does NOT imply Testnet or Mainnet authorization.
+# - No GitHub Environment protection is currently configured on
+#   GraveYield/grave-indexer (verified 2026-12-11); none is invented here.
+#
+# READ-ONLY EXECUTION BOUNDARY:
+# - Enforces `DEVNET_SMOKE_READ_ONLY=1` (`allowSimulation: false`,
+#   `allowFaucet: false`) via `pnpm run smoke:devnet:readonly`.
+# - Reachable RPC methods are strictly read-only (`getAccountInfo`,
+#   `getSlot`). No `simulateTransaction`, no `getLatestBlockhash`, no
+#   `getBalance`, no `requestAirdrop`, no signing, no transactions, no
+#   payer key/secret, and no Testnet or Mainnet endpoints.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_devnet_read_only:
+        description: >-
+          Type "I acknowledge authorized read-only public Devnet RPC" to
+          confirm a deliberate, separately owner-authorized read-only Devnet
+          run (acknowledgement does not substitute for owner authorization)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: devnet-evidence-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  devnet-read-only-smoke:
+    name: devnet evidence-path smoke (read-only only)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify explicit operator acknowledgement
+        shell: bash
+        env:
+          CONFIRM_INPUT: ${{ inputs.confirm_devnet_read_only }}
+        run: |
+          set -euo pipefail
+          EXPECTED="I acknowledge authorized read-only public Devnet RPC"
+          if [ "$CONFIRM_INPUT" != "$EXPECTED" ]; then
+            echo "ERROR: Explicit operator acknowledgement did not match required phrase." >&2
+            echo "Refusing to initiate public Devnet RPC. Separate owner authorization is required before dispatch." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # actions/setup-node v7
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # pnpm/action-setup v6
+        with:
+          version: 9
+      - run: pnpm install --frozen-lockfile
+      - name: Build vendored SDK (pinned protocol submodule)
+        run: pnpm run build:sdk
+      - name: Devnet evidence-path smoke (read-only only)
+        run: pnpm run smoke:devnet:readonly
+        env:
+          DEVNET_RPC_URL: https://api.devnet.solana.com
+          DEVNET_SMOKE_READ_ONLY: "1"
