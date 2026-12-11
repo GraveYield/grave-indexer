@@ -1142,10 +1142,9 @@ export function validateExt01Bundle(bundle, opts = {}) {
   }
 
   // 5. Final Supply Read
-  let finalTs = { ok: false, reqMs: null, respMs: null };
   if (bundle.final_supply && typeof bundle.final_supply === "object") {
     validateSupplyRequestEvidence(bundle.final_supply.request, "final_supply", anchorSlot, fail);
-    finalTs = validateOperationTimestamps(bundle.final_supply, "final_supply", fail);
+    const finalTs = validateOperationTimestamps(bundle.final_supply, "final_supply", fail);
     if (prevStepEndMs !== null && finalTs.reqMs !== null && finalTs.reqMs < prevStepEndMs) {
       fail(
         "non_monotonic_timestamp",
