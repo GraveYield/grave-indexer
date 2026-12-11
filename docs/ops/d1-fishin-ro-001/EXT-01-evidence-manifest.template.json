@@ -11,8 +11,10 @@
   "repositories": {
     "grave_indexer": {
       "repo": "GraveYield/grave-indexer",
-      "branch": "main",
-      "commit_sha": "NOT COLLECTED"
+      "branch": "NOT COLLECTED",
+      "validator_implementation_commit_sha": "UNCOMMITTED_PENDING_OWNER_COMMIT",
+      "execution_checkout_commit_sha": "NOT COLLECTED",
+      "validator_files_unchanged_since_implementation": "NOT COLLECTED"
     },
     "graveyield_protocol": {
       "repo": "GraveYield/graveyield-protocol",
@@ -32,18 +34,38 @@
     "token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
   },
   "rpc_configuration": {
+    "cluster": "solana:mainnet-beta",
+    "expected_genesis_hash": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
     "provider": "helius",
     "endpoint_secret_ref": "SNAPSHOTTER_RPC_URL",
     "method": "getProgramAccountsV2",
     "commitment": "finalized",
+    "token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "lp_mint": "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB",
+    "filters": [
+      {
+        "memcmp": {
+          "offset": 0,
+          "bytes": "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB"
+        }
+      }
+    ],
     "with_context": true,
+    "min_context_slot": "PENDING",
     "limit": 1000,
     "max_pages": 20,
     "data_size_filter": null
   },
   "anchor_and_supply": {
     "anchor_slot": "PENDING",
-    "anchor_slot_provenance": "PENDING — initial finalized getTokenSupply result.context.slot (or owner-pinned pre-run finalized slot)",
+    "anchor_slot_provenance": "initial_supply.result.context.slot (sole authoritative source: initial finalized getTokenSupply)",
+    "anchor_provenance": {
+      "method": "getTokenSupply",
+      "commitment": "finalized",
+      "lp_mint": "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB",
+      "response_context_slot": "NOT COLLECTED",
+      "timestamp_utc": "NOT COLLECTED"
+    },
     "initial_supply_raw": "NOT COLLECTED",
     "initial_supply_slot": "NOT COLLECTED",
     "final_supply_raw": "NOT COLLECTED",

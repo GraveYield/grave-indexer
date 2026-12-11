@@ -65,14 +65,29 @@ function makeValidBundle({
     authorization_id: EXT01_CONSTANTS.AUTH_ID,
     operator: EXT01_CONSTANTS.OPERATOR,
     config: {
-      commitment: "finalized",
+      cluster: EXT01_CONSTANTS.NETWORK,
+      expected_genesis_hash: EXT01_CONSTANTS.MAINNET_GENESIS_HASH,
+      provider: EXT01_CONSTANTS.PROVIDER,
+      method: EXT01_CONSTANTS.METHOD,
+      commitment: EXT01_CONSTANTS.COMMITMENT,
+      pool_address: EXT01_CONSTANTS.POOL_ADDRESS,
       token_program: EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID,
       lp_mint: EXT01_CONSTANTS.LP_MINT,
-      limit: 1000,
-      max_pages: 20,
+      filters: [{ memcmp: { offset: 0, bytes: EXT01_CONSTANTS.LP_MINT } }],
+      with_context: true,
+      min_context_slot: anchorSlot,
+      limit: EXT01_CONSTANTS.FROZEN_LIMIT,
+      max_pages: EXT01_CONSTANTS.FROZEN_MAX_PAGES,
     },
     genesis_hash: genesisHash,
     anchor_slot: anchorSlot,
+    anchor_provenance: {
+      method: EXT01_CONSTANTS.SUPPLY_METHOD,
+      commitment: EXT01_CONSTANTS.COMMITMENT,
+      lp_mint: EXT01_CONSTANTS.LP_MINT,
+      response_context_slot: anchorSlot,
+      timestamp_utc: "2026-12-14T08:01:00Z",
+    },
     initial_supply: {
       httpStatus: 200,
       result: { context: { slot: anchorSlot }, value: { amount: totalSupply, decimals: 9 } },
@@ -110,6 +125,7 @@ describe("EXT-01 Offline Validator — Fail-Closed Test Matrix", () => {
   test("1. Valid multi-page enumeration ending in null cursor -> PARTIALLY VERIFIED (never VERIFIED)", () => {
     const res = validateExt01Bundle(makeValidBundle());
     assert.equal(res.classification, "PARTIALLY VERIFIED");
+    assert.notEqual(res.classification, "VERIFIED");
     assert.equal(res.valid, true);
     assert.equal(res.pagination_completed, true);
     assert.equal(res.unique_account_count, 2);
@@ -531,5 +547,325 @@ describe("EXT-01 Offline Validator — Fail-Closed Test Matrix", () => {
     const res = validateExt01Bundle(b);
     assert.equal(res.classification, "BLOCKED");
     assert.ok(res.failures.some((f) => f.code === "cluster_mismatch"));
+  });
+});
+
+describe("EXT-01 Offline Validator — Strict Config & Frozen Limits Regressions", () => {
+  test("25. Missing configuration -> BLOCKED (missing_config)", () => {
+    const b = makeValidBundle();
+    delete b.config;
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "missing_config"));
+  });
+
+  test("26. Missing provider -> BLOCKED (missing_provider)", () => {
+    const b = makeValidBundle();
+    delete b.config.provider;
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "missing_provider"));
+  });
+
+  test("27. Wrong provider (alchemy) -> BLOCKED (invalid_provider)", () => {
+    const b = makeValidBundle();
+    b.config.provider = "alchemy";
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "invalid_provider"));
+  });
+
+  test("28. Missing method -> BLOCKED (missing_method)", () => {
+    const b = makeValidBundle();
+    delete b.config.method;
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "missing_method"));
+  });
+
+  test("29. Wrong method (getProgramAccounts) -> BLOCKED (invalid_method)", () => {
+    const b = makeValidBundle();
+    b.config.method = "getProgramAccounts";
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "invalid_method"));
+  });
+
+  test("30. Wrong commitment (confirmed) -> BLOCKED (invalid_commitment)", () => {
+    const b = makeValidBundle();
+    b.config.commitment = "confirmed";
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "invalid_commitment"));
+  });
+
+  test("31. Wrong token program (Token-2022) -> BLOCKED (invalid_token_program)", () => {
+    const b = makeValidBundle();
+    b.config.token_program = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "invalid_token_program"));
+  });
+
+  test("32. Wrong LP mint -> BLOCKED (invalid_lp_mint)", () => {
+    const b = makeValidBundle();
+    b.config.lp_mint = makePubkey(88);
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "invalid_lp_mint"));
+  });
+
+  test("33. Wrong or missing memcmp offset (and prohibited dataSize filter) -> BLOCKED", () => {
+    const bMissing = makeValidBundle();
+    delete bMissing.config.filters;
+    const r1 = validateExt01Bundle(bMissing);
+    assert.equal(r1.classification, "BLOCKED");
+    assert.ok(r1.failures.some((f) => f.code === "invalid_mint_filter"));
+
+    const bWrongOffset = makeValidBundle();
+    bWrongOffset.config.filters = [{ memcmp: { offset: 32, bytes: EXT01_CONSTANTS.LP_MINT } }];
+    const r2 = validateExt01Bundle(bWrongOffset);
+    assert.equal(r2.classification, "BLOCKED");
+    assert.ok(r2.failures.some((f) => f.code === "invalid_mint_filter"));
+
+    const bMissingOffset = makeValidBundle();
+    bMissingOffset.config.filters = [{ memcmp: { bytes: EXT01_CONSTANTS.LP_MINT } }];
+    const r3 = validateExt01Bundle(bMissingOffset);
+    assert.equal(r3.classification, "BLOCKED");
+    assert.ok(r3.failures.some((f) => f.code === "invalid_mint_filter"));
+
+    const bDataSize = makeValidBundle();
+    bDataSize.config.filters = [
+      { dataSize: 165 },
+      { memcmp: { offset: 0, bytes: EXT01_CONSTANTS.LP_MINT } },
+    ];
+    const r4 = validateExt01Bundle(bDataSize);
+    assert.equal(r4.classification, "BLOCKED");
+    assert.ok(r4.failures.some((f) => f.code === "prohibited_data_size_filter"));
+  });
+
+  test("34. Wrong memcmp mint bytes -> BLOCKED (invalid_mint_filter)", () => {
+    const b = makeValidBundle();
+    b.config.filters = [{ memcmp: { offset: 0, bytes: makePubkey(77) } }];
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "invalid_mint_filter"));
+  });
+
+  test("35. Missing or false with_context -> BLOCKED (invalid_with_context)", () => {
+    const bMissing = makeValidBundle();
+    delete bMissing.config.with_context;
+    const r1 = validateExt01Bundle(bMissing);
+    assert.equal(r1.classification, "BLOCKED");
+    assert.ok(r1.failures.some((f) => f.code === "invalid_with_context"));
+
+    const bFalse = makeValidBundle();
+    bFalse.config.with_context = false;
+    const r2 = validateExt01Bundle(bFalse);
+    assert.equal(r2.classification, "BLOCKED");
+    assert.ok(r2.failures.some((f) => f.code === "invalid_with_context"));
+  });
+
+  test("36. Missing or incorrect network/genesis configuration -> BLOCKED", () => {
+    const bMissingCluster = makeValidBundle();
+    delete bMissingCluster.config.cluster;
+    const r1 = validateExt01Bundle(bMissingCluster);
+    assert.equal(r1.classification, "BLOCKED");
+    assert.ok(r1.failures.some((f) => f.code === "invalid_cluster"));
+
+    const bWrongCluster = makeValidBundle();
+    bWrongCluster.config.cluster = "solana:devnet";
+    const r2 = validateExt01Bundle(bWrongCluster);
+    assert.equal(r2.classification, "BLOCKED");
+    assert.ok(r2.failures.some((f) => f.code === "invalid_cluster"));
+
+    const bWrongCfgGenesis = makeValidBundle();
+    bWrongCfgGenesis.config.expected_genesis_hash = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
+    const r3 = validateExt01Bundle(bWrongCfgGenesis);
+    assert.equal(r3.classification, "BLOCKED");
+    assert.ok(r3.failures.some((f) => f.code === "cluster_mismatch"));
+  });
+
+  test("37. Missing or invalid anchor provenance -> BLOCKED", () => {
+    const bMissing = makeValidBundle();
+    delete bMissing.anchor_provenance;
+    const r1 = validateExt01Bundle(bMissing);
+    assert.equal(r1.classification, "BLOCKED");
+    assert.ok(r1.failures.some((f) => f.code === "missing_anchor_provenance"));
+
+    const bWrongMint = makeValidBundle();
+    bWrongMint.anchor_provenance.lp_mint = makePubkey(66);
+    const r2 = validateExt01Bundle(bWrongMint);
+    assert.equal(r2.classification, "BLOCKED");
+    assert.ok(r2.failures.some((f) => f.code === "invalid_anchor_provenance"));
+  });
+
+  test("38. max_pages above 20 -> BLOCKED (max_pages_exceeds_frozen_cap)", () => {
+    const b = makeValidBundle();
+    b.config.max_pages = 25;
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "max_pages_exceeds_frozen_cap"));
+  });
+
+  test("39. limit above 1000 -> BLOCKED (limit_exceeds_frozen_cap)", () => {
+    const b = makeValidBundle();
+    b.config.limit = 2000;
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "limit_exceeds_frozen_cap"));
+  });
+
+  test("40. Caller option attempting to increase maxPages -> BLOCKED (caller_max_pages_exceeds_frozen_cap)", () => {
+    const res = validateExt01Bundle(makeValidBundle(), { maxPages: 50 });
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "caller_max_pages_exceeds_frozen_cap"));
+  });
+
+  test("41. Caller option attempting to increase limit -> BLOCKED (caller_limit_exceeds_frozen_cap)", () => {
+    const res = validateExt01Bundle(makeValidBundle(), { limit: 5000 });
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "caller_limit_exceeds_frozen_cap"));
+  });
+
+  test("42. Bundle configuration attempting to override frozen values (missing or non-frozen) -> BLOCKED", () => {
+    const bMissingLimit = makeValidBundle();
+    delete bMissingLimit.config.limit;
+    const r1 = validateExt01Bundle(bMissingLimit);
+    assert.equal(r1.classification, "BLOCKED");
+    assert.ok(r1.failures.some((f) => f.code === "invalid_limit"));
+
+    const bLowerLimit = makeValidBundle();
+    bLowerLimit.config.limit = 500;
+    const r2 = validateExt01Bundle(bLowerLimit);
+    assert.equal(r2.classification, "BLOCKED");
+    assert.ok(r2.failures.some((f) => f.code === "invalid_limit"));
+
+    const bLowerPages = makeValidBundle();
+    bLowerPages.config.max_pages = 10;
+    const r3 = validateExt01Bundle(bLowerPages);
+    assert.equal(r3.classification, "BLOCKED");
+    assert.ok(r3.failures.some((f) => f.code === "invalid_max_pages"));
+
+    const r4 = validateExt01Bundle(makeValidBundle(), { maxPages: 10 });
+    assert.equal(r4.classification, "BLOCKED");
+    assert.ok(r4.failures.some((f) => f.code === "caller_max_pages_override_rejected"));
+  });
+
+  test("43. Contradictory per-page request metadata -> BLOCKED (page_request_config_mismatch)", () => {
+    const b = makeValidBundle();
+    b.pages[0].request = {
+      provider: "alchemy",
+      method: "getProgramAccounts",
+      commitment: "confirmed",
+      limit: 2000,
+    };
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "page_request_config_mismatch"));
+  });
+});
+
+describe("EXT-01 Offline Validator — Standardized Anchor-Slot Provenance Regressions", () => {
+  test("44. Anchor derived from initial_supply.result.context.slot when separate anchor_slot is omitted -> PARTIALLY VERIFIED", () => {
+    const b = makeValidBundle({ anchorSlot: 480_000_123, finalSlot: 480_000_130 });
+    delete b.anchor_slot;
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "PARTIALLY VERIFIED");
+    assert.equal(res.anchor_slot, 480_000_123);
+  });
+
+  test("45. Separate anchor_slot matching initial_supply.result.context.slot -> PARTIALLY VERIFIED", () => {
+    const b = makeValidBundle({ anchorSlot: 480_000_200, finalSlot: 480_000_210 });
+    b.anchor_slot = 480_000_200;
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "PARTIALLY VERIFIED");
+    assert.equal(res.anchor_slot, 480_000_200);
+  });
+
+  test("46. Separate anchor_slot differing from initial_supply.result.context.slot -> BLOCKED (anchor_slot_mismatch)", () => {
+    const b = makeValidBundle({ anchorSlot: 480_000_200, finalSlot: 480_000_210 });
+    b.anchor_slot = 480_000_199;
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "anchor_slot_mismatch"));
+  });
+
+  test("47. Missing initial_supply.result.context.slot -> BLOCKED (initial_supply_failed + missing_anchor_slot)", () => {
+    const b = makeValidBundle();
+    delete b.initial_supply.result.context.slot;
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "initial_supply_failed"));
+    assert.ok(res.failures.some((f) => f.code === "missing_anchor_slot"));
+  });
+
+  test("48. Invalid initial_supply.result.context.slot -> BLOCKED (initial_supply_failed + missing_anchor_slot)", () => {
+    const b = makeValidBundle();
+    b.initial_supply.result.context.slot = -1;
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "initial_supply_failed"));
+    assert.ok(res.failures.some((f) => f.code === "missing_anchor_slot"));
+  });
+
+  test("49. Page context slot equal to anchor -> PARTIALLY VERIFIED", () => {
+    const anchorSlot = 480_000_500;
+    const b = makeValidBundle({
+      anchorSlot,
+      finalSlot: anchorSlot,
+      pages: [
+        {
+          httpStatus: 200,
+          result: {
+            context: { slot: anchorSlot },
+            value: {
+              accounts: [
+                makeAccountEntry({ pubkey: makePubkey(1), amount: 1000n, state: 1 }),
+                makeAccountEntry({ pubkey: makePubkey(2), amount: 500n, state: 1 }),
+              ],
+              paginationKey: null,
+            },
+          },
+        },
+      ],
+    });
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "PARTIALLY VERIFIED");
+    assert.equal(res.observed_slot_range.min, anchorSlot);
+  });
+
+  test("50. Page context slot below anchor -> BLOCKED (slot_below_anchor)", () => {
+    const anchorSlot = 480_000_500;
+    const b = makeValidBundle({
+      anchorSlot,
+      finalSlot: anchorSlot + 5,
+      pages: [
+        {
+          httpStatus: 200,
+          result: {
+            context: { slot: anchorSlot - 1 },
+            value: {
+              accounts: [makeAccountEntry({ pubkey: makePubkey(1), amount: 1500n, state: 1 })],
+              paginationKey: null,
+            },
+          },
+        },
+      ],
+    });
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "slot_below_anchor"));
+  });
+
+  test("51. Final supply context slot below anchor -> BLOCKED (final_supply_failed)", () => {
+    const anchorSlot = 480_000_500;
+    const b = makeValidBundle({
+      anchorSlot,
+      finalSlot: anchorSlot - 1,
+    });
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "final_supply_failed" && f.detail.includes("final_supply_slot_below_anchor")));
   });
 });

@@ -13,8 +13,15 @@
 
 ## Phase 1 — Pre-Window Local Checks (Zero Network Calls)
 
-Complete before `2026-12-14T08:00:00Z`:
-1. Confirm `git rev-parse HEAD` in `GraveYield/grave-indexer` (`c4de7f8f6e1fab37cc134549d300d0f7de6c8259`).
+Complete before `2026-12-14T08:00:00Z` from the `GraveYield/grave-indexer` repository root:
+1. Verify and record `GraveYield/grave-indexer` revisions using the two-revision distinction:
+   - **Validator implementation revision (`validator_implementation_commit_sha`):** The exact commit containing the reviewed, corrected `scripts/d1/ext01_offline_validator.mjs` and `scripts/d1/ext01_offline_validator.test.mjs`. *(Status prior to owner commit: `UNCOMMITTED_PENDING_OWNER_COMMIT` — record the actual commit SHA here after the owner commits the corrected validator and regression tests.)*
+   - **Execution checkout revision (`execution_checkout_commit_sha`):** The actual `git rev-parse HEAD` at the time of the EXT-01 operation, recorded at runtime in `reports/manifest.json` alongside `git branch --show-current`.
+   - Use a reviewed checkout containing the pinned validator implementation commit. If the execution checkout is later than `<validator_implementation_commit_sha>`, verify before starting that the implementation commit is an ancestor of `HEAD` and that neither validator file has changed since that commit:
+     ```bash
+     git merge-base --is-ancestor <validator_implementation_commit_sha> HEAD
+     git diff --quiet <validator_implementation_commit_sha> HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
+     ```
 2. Create an isolated evidence directory outside any git repo:
    ```bash
    mkdir -p ~/ext01-evidence/2026-12-14-run/{raw,logs,reports,hashes}
@@ -24,9 +31,10 @@ Complete before `2026-12-14T08:00:00Z`:
    ```bash
    test -n "${SNAPSHOTTER_RPC_URL:-}" && echo "SNAPSHOTTER_RPC_URL=SET" || echo "SNAPSHOTTER_RPC_URL=UNSET"
    ```
-5. Verify the offline validator and 24-case test matrix pass locally:
+5. From the `GraveYield/grave-indexer` repository root, verify the offline validator CLI and 51-case test suite pass locally:
    ```bash
-   node --test ext01_offline_validator.test.mjs
+   node scripts/d1/ext01_offline_validator.mjs --help
+   node --test scripts/d1/ext01_offline_validator.test.mjs
    ```
 6. Confirm operator's redacted Helius `getProgramAccountsV2` probe schema matches `withContext: true` and `minContextSlot` parameter placement.
 
@@ -41,13 +49,19 @@ At or after `2026-12-14T08:00:00Z` (and before `2026-12-14T09:00:00Z`):
 
 ---
 
-## Phase 3 — Approved Pre-Supply Read (Establishes `anchor_slot`)
+## Phase 3 — Approved Pre-Supply Read (Sole Authoritative `anchor_slot` Source)
 
 1. Call `getTokenSupply` for `CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB` with `commitment: "finalized"`.
-2. Record:
+2. Extract and record:
    - `initial_supply_raw = result.value.amount`
    - `decimals = result.value.decimals`
-   - `anchor_slot = result.context.slot` (provenance: initial `getTokenSupply` finalized context slot)
+   - `anchor_slot = result.context.slot` — `initial_supply.result.context.slot` is the **sole authoritative source** of `anchor_slot`; no independently supplied slot override is permitted.
+   - `anchor_provenance`:
+     - `method`: `"getTokenSupply"`
+     - `commitment`: `"finalized"`
+     - `lp_mint`: `"CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB"`
+     - `response_context_slot`: `<result.context.slot>`
+     - `timestamp_utc`: `<UTC ISO-8601 request/response timestamp>`
    - UTC request/response timestamps.
 3. Save redacted response to `raw/01_initial_supply.json`. Abort (`BLOCKED`) on error or malformed fields.
 
@@ -102,19 +116,19 @@ Immediately after `paginationKey === null`:
 
 ## Phase 7 — Reconciliation & Offline Validation
 
-1. Assemble the redacted bundle JSON and run the offline validator:
+1. Assemble the redacted bundle JSON (including the complete `config` object and `anchor_provenance` from Phase 3) and run the offline validator from the `GraveYield/grave-indexer` repository root:
    ```bash
-   node ext01_offline_validator.mjs --input ~/ext01-evidence/2026-12-14-run/reports/bundle.json
+   node scripts/d1/ext01_offline_validator.mjs --input ~/ext01-evidence/2026-12-14-run/reports/bundle.json
    ```
 2. Verify exact `BigInt` equality:
    `sum(unique enumerated balances) == initial_supply_raw == final_supply_raw`.
-3. Any mismatch or supply drift classifies the run as `BLOCKED`.
+3. Any mismatch, missing/invalid config field, contradictory per-page request metadata, anchor provenance mismatch, or supply drift classifies the run as `BLOCKED`.
 
 ---
 
 ## Phase 8 — Evidence Generation & Manifest
 
-1. Populate `reports/manifest.json` from `ext01_evidence_manifest.template.json` (leave any uncollected fields explicitly marked `NOT COLLECTED`).
+1. Populate `reports/manifest.json` from `docs/ops/d1-fishin-ro-001/EXT-01-evidence-manifest.template.json` (recording both `validator_implementation_commit_sha` and runtime `execution_checkout_commit_sha`, and leaving any uncollected fields explicitly marked `NOT COLLECTED`).
 2. Generate detached SHA-256 digests:
    ```bash
    cd ~/ext01-evidence/2026-12-14-run && sha256sum raw/* logs/* reports/* > hashes/SHA256SUMS

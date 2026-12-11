@@ -16,6 +16,7 @@ export const EXT01_CONSTANTS = Object.freeze({
   MAINNET_GENESIS_HASH: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
   PROVIDER: "helius",
   METHOD: "getProgramAccountsV2",
+  SUPPLY_METHOD: "getTokenSupply",
   COMMITMENT: "finalized",
   POOL_ADDRESS: "B8XWXwV9gdt1VtCKEHW8TiwcVr6484z85dAajHUN28tP",
   AMM_PROGRAM_ID: "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8",
@@ -31,6 +32,7 @@ export const EXT01_CONSTANTS = Object.freeze({
 const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const BASE58_MAP = new Map([...BASE58_ALPHABET].map((ch, idx) => [ch, idx]));
 const U64_MAX = (1n << 64n) - 1n;
+const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
 
 /** Decode a Base58 string to bytes; returns null if invalid. */
 export function decodeBase58(str) {
@@ -59,7 +61,6 @@ export function decodeBase58(str) {
   for (let i = 0; i < bytes.length; i++) {
     out[leadingZeros + i] = bytes[bytes.length - 1 - i];
   }
-  // Handle all-'1' edge case where bytes=[0]
   if (str.length === leadingZeros) {
     return new Uint8Array(leadingZeros);
   }
@@ -107,6 +108,20 @@ export function parseRawU64(val) {
   return n >= 0n && n <= U64_MAX ? n : null;
 }
 
+function isApprovedMintFilterList(filters) {
+  if (!Array.isArray(filters) || filters.length !== 1) return false;
+  const f = filters[0];
+  return (
+    Boolean(f) &&
+    typeof f === "object" &&
+    !Object.prototype.hasOwnProperty.call(f, "dataSize") &&
+    Boolean(f.memcmp) &&
+    typeof f.memcmp === "object" &&
+    f.memcmp.offset === 0 &&
+    f.memcmp.bytes === EXT01_CONSTANTS.LP_MINT
+  );
+}
+
 /**
  * Validate and decode one SPL Token account record.
  * Supports:
@@ -135,7 +150,6 @@ export function validateTokenAccountRecord(record, expectedLpMint = EXT01_CONSTA
       return { ok: false, pubkey, reason: "malformed_base64_data_tuple" };
     }
     const raw = Buffer.from(acct.data[0], "base64");
-    // Ensure strict base64 round-trip to reject corrupt non-base64 payloads
     if (raw.length === 0 || raw.toString("base64") !== acct.data[0].replace(/\s+/g, "")) {
       return { ok: false, pubkey, reason: "invalid_base64_encoding" };
     }
@@ -224,6 +238,43 @@ function validateSupplyResponse(resp, label, minSlot = null) {
   return { ok: true, amount, decimals, slot };
 }
 
+function validatePageRequestEvidence(req, pageNum, anchorSlot, fail) {
+  if (!req || typeof req !== "object" || Array.isArray(req)) {
+    fail("page_request_config_mismatch", `Page ${pageNum} request metadata must be an object`);
+    return;
+  }
+  if (req.provider !== undefined && req.provider !== EXT01_CONSTANTS.PROVIDER) {
+    fail("page_request_config_mismatch", `Page ${pageNum} request provider ${String(req.provider)} !== ${EXT01_CONSTANTS.PROVIDER}`);
+  }
+  if (req.method !== undefined && req.method !== EXT01_CONSTANTS.METHOD) {
+    fail("page_request_config_mismatch", `Page ${pageNum} request method ${String(req.method)} !== ${EXT01_CONSTANTS.METHOD}`);
+  }
+  if (req.commitment !== undefined && req.commitment !== EXT01_CONSTANTS.COMMITMENT) {
+    fail("page_request_config_mismatch", `Page ${pageNum} request commitment ${String(req.commitment)} !== ${EXT01_CONSTANTS.COMMITMENT}`);
+  }
+  const tokenProgram = req.token_program ?? req.programId;
+  if (tokenProgram !== undefined && tokenProgram !== EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID) {
+    fail("page_request_config_mismatch", `Page ${pageNum} request token_program ${String(tokenProgram)} !== ${EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID}`);
+  }
+  if (req.lp_mint !== undefined && req.lp_mint !== EXT01_CONSTANTS.LP_MINT) {
+    fail("page_request_config_mismatch", `Page ${pageNum} request lp_mint ${String(req.lp_mint)} !== ${EXT01_CONSTANTS.LP_MINT}`);
+  }
+  const withContext = req.withContext !== undefined ? req.withContext : req.with_context;
+  if (withContext !== undefined && withContext !== true) {
+    fail("page_request_config_mismatch", `Page ${pageNum} request withContext must be true`);
+  }
+  if (req.filters !== undefined && !isApprovedMintFilterList(req.filters)) {
+    fail("page_request_config_mismatch", `Page ${pageNum} request filters contradict approved LP mint memcmp filter`);
+  }
+  if (req.limit !== undefined && req.limit !== EXT01_CONSTANTS.FROZEN_LIMIT) {
+    fail("page_request_config_mismatch", `Page ${pageNum} request limit ${String(req.limit)} !== ${EXT01_CONSTANTS.FROZEN_LIMIT}`);
+  }
+  const minContextSlot = req.minContextSlot !== undefined ? req.minContextSlot : req.min_context_slot;
+  if (minContextSlot !== undefined && anchorSlot !== null && minContextSlot !== anchorSlot) {
+    fail("page_request_config_mismatch", `Page ${pageNum} request minContextSlot ${String(minContextSlot)} !== anchor_slot ${anchorSlot}`);
+  }
+}
+
 /**
  * Validate a complete EXT-01 run bundle offline.
  * Returns a deterministic classification:
@@ -231,19 +282,49 @@ function validateSupplyResponse(resp, label, minSlot = null) {
  *   - "BLOCKED" (any failure, anomaly, incomplete pagination, or mismatch)
  */
 export function validateExt01Bundle(bundle, opts = {}) {
-  const maxPages = opts.maxPages ?? bundle?.config?.max_pages ?? EXT01_CONSTANTS.FROZEN_MAX_PAGES;
-  const expectedLimit = opts.limit ?? bundle?.config?.limit ?? EXT01_CONSTANTS.FROZEN_LIMIT;
   const failures = [];
   const fail = (code, detail) => {
     failures.push({ code, detail });
   };
 
-  if (!bundle || typeof bundle !== "object") {
+  if (!bundle || typeof bundle !== "object" || Array.isArray(bundle)) {
     return {
       classification: "BLOCKED",
       valid: false,
       failures: [{ code: "malformed_bundle", detail: "Bundle must be a JSON object" }],
     };
+  }
+
+  // 0. Caller option bounds — never permit overriding frozen limits (1000 / 20)
+  if (opts.maxPages !== undefined) {
+    if (!Number.isInteger(opts.maxPages) || opts.maxPages < 1) {
+      fail("caller_max_pages_override_rejected", `Caller maxPages must equal frozen cap ${EXT01_CONSTANTS.FROZEN_MAX_PAGES}, got ${String(opts.maxPages)}`);
+    } else if (opts.maxPages > EXT01_CONSTANTS.FROZEN_MAX_PAGES) {
+      fail(
+        "caller_max_pages_exceeds_frozen_cap",
+        `Caller maxPages ${opts.maxPages} exceeds frozen cap ${EXT01_CONSTANTS.FROZEN_MAX_PAGES}`,
+      );
+    } else if (opts.maxPages !== EXT01_CONSTANTS.FROZEN_MAX_PAGES) {
+      fail(
+        "caller_max_pages_override_rejected",
+        `Caller maxPages ${opts.maxPages} cannot alter frozen cap ${EXT01_CONSTANTS.FROZEN_MAX_PAGES}`,
+      );
+    }
+  }
+  if (opts.limit !== undefined) {
+    if (!Number.isInteger(opts.limit) || opts.limit < 1) {
+      fail("caller_limit_override_rejected", `Caller limit must equal frozen limit ${EXT01_CONSTANTS.FROZEN_LIMIT}, got ${String(opts.limit)}`);
+    } else if (opts.limit > EXT01_CONSTANTS.FROZEN_LIMIT) {
+      fail(
+        "caller_limit_exceeds_frozen_cap",
+        `Caller limit ${opts.limit} exceeds frozen limit ${EXT01_CONSTANTS.FROZEN_LIMIT}`,
+      );
+    } else if (opts.limit !== EXT01_CONSTANTS.FROZEN_LIMIT) {
+      fail(
+        "caller_limit_override_rejected",
+        `Caller limit ${opts.limit} cannot alter frozen limit ${EXT01_CONSTANTS.FROZEN_LIMIT}`,
+      );
+    }
   }
 
   // 1. Metadata & Cluster Gate
@@ -253,29 +334,140 @@ export function validateExt01Bundle(bundle, opts = {}) {
     fail("cluster_mismatch", `Expected Mainnet-Beta genesis ${EXT01_CONSTANTS.MAINNET_GENESIS_HASH}, got ${String(genesisVal)}`);
   }
 
-  if (bundle.config) {
-    if (bundle.config.commitment && bundle.config.commitment !== EXT01_CONSTANTS.COMMITMENT) {
-      fail("invalid_commitment", `Expected finalized, got ${bundle.config.commitment}`);
+  // 2. Complete Approved Request Configuration Gate (fail closed on missing/mismatched fields)
+  const cfg = bundle.config;
+  if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) {
+    fail("missing_config", "Complete bundle.config object is required");
+  } else {
+    if (cfg.cluster !== EXT01_CONSTANTS.NETWORK) {
+      fail("invalid_cluster", `Expected cluster ${EXT01_CONSTANTS.NETWORK}, got ${String(cfg.cluster)}`);
     }
-    if (bundle.config.token_program && bundle.config.token_program !== EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID) {
-      fail("invalid_token_program", `Expected SPL Token program, got ${bundle.config.token_program}`);
+    if (cfg.expected_genesis_hash !== undefined && cfg.expected_genesis_hash !== EXT01_CONSTANTS.MAINNET_GENESIS_HASH) {
+      fail(
+        "cluster_mismatch",
+        `config.expected_genesis_hash (${String(cfg.expected_genesis_hash)}) !== ${EXT01_CONSTANTS.MAINNET_GENESIS_HASH}`,
+      );
     }
-    if (bundle.config.lp_mint && bundle.config.lp_mint !== EXT01_CONSTANTS.LP_MINT) {
-      fail("invalid_lp_mint", `Expected ${EXT01_CONSTANTS.LP_MINT}, got ${bundle.config.lp_mint}`);
+    if (typeof cfg.provider !== "string" || cfg.provider.trim() === "") {
+      fail("missing_provider", "config.provider is required");
+    } else if (cfg.provider !== EXT01_CONSTANTS.PROVIDER) {
+      fail("invalid_provider", `Expected provider ${EXT01_CONSTANTS.PROVIDER}, got ${cfg.provider}`);
+    }
+    if (typeof cfg.method !== "string" || cfg.method.trim() === "") {
+      fail("missing_method", "config.method is required");
+    } else if (cfg.method !== EXT01_CONSTANTS.METHOD) {
+      fail("invalid_method", `Expected method ${EXT01_CONSTANTS.METHOD}, got ${cfg.method}`);
+    }
+    if (cfg.commitment !== EXT01_CONSTANTS.COMMITMENT) {
+      fail("invalid_commitment", `Expected commitment ${EXT01_CONSTANTS.COMMITMENT}, got ${String(cfg.commitment)}`);
+    }
+    if (cfg.token_program !== EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID) {
+      fail("invalid_token_program", `Expected SPL Token program ${EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID}, got ${String(cfg.token_program)}`);
+    }
+    if (cfg.lp_mint !== EXT01_CONSTANTS.LP_MINT) {
+      fail("invalid_lp_mint", `Expected LP mint ${EXT01_CONSTANTS.LP_MINT}, got ${String(cfg.lp_mint)}`);
+    }
+    if (cfg.pool_address !== undefined && cfg.pool_address !== EXT01_CONSTANTS.POOL_ADDRESS) {
+      fail("invalid_pool_address", `Expected pool ${EXT01_CONSTANTS.POOL_ADDRESS}, got ${String(cfg.pool_address)}`);
+    }
+    if (cfg.with_context !== true) {
+      fail("invalid_with_context", `Expected config.with_context === true, got ${String(cfg.with_context)}`);
+    }
+
+    // Filters: require exact LP mint memcmp at offset 0 and prohibit any dataSize filter
+    if (!Array.isArray(cfg.filters) || cfg.filters.length === 0) {
+      fail("invalid_mint_filter", "config.filters must contain the LP mint memcmp filter at offset 0");
+    } else {
+      const hasDataSize = cfg.filters.some((f) => f && typeof f === "object" && Object.prototype.hasOwnProperty.call(f, "dataSize"));
+      if (hasDataSize) {
+        fail("prohibited_data_size_filter", "Fixed dataSize filter is prohibited under EXT-01");
+      }
+      if (!isApprovedMintFilterList(cfg.filters)) {
+        fail("invalid_mint_filter", `config.filters must be exactly [{ memcmp: { offset: 0, bytes: "${EXT01_CONSTANTS.LP_MINT}" } }]`);
+      }
+    }
+
+    // Frozen limit enforcement (exact approved value 1000 required)
+    if (!Number.isInteger(cfg.limit) || cfg.limit < 1) {
+      fail("invalid_limit", `config.limit must equal frozen limit ${EXT01_CONSTANTS.FROZEN_LIMIT}, got ${String(cfg.limit)}`);
+    } else if (cfg.limit > EXT01_CONSTANTS.FROZEN_LIMIT) {
+      fail("limit_exceeds_frozen_cap", `config.limit ${cfg.limit} exceeds frozen limit ${EXT01_CONSTANTS.FROZEN_LIMIT}`);
+    } else if (cfg.limit !== EXT01_CONSTANTS.FROZEN_LIMIT) {
+      fail("invalid_limit", `config.limit ${cfg.limit} cannot override frozen limit ${EXT01_CONSTANTS.FROZEN_LIMIT}`);
+    }
+
+    // Frozen max_pages enforcement (exact approved value 20 required)
+    if (!Number.isInteger(cfg.max_pages) || cfg.max_pages < 1) {
+      fail("invalid_max_pages", `config.max_pages must equal frozen cap ${EXT01_CONSTANTS.FROZEN_MAX_PAGES}, got ${String(cfg.max_pages)}`);
+    } else if (cfg.max_pages > EXT01_CONSTANTS.FROZEN_MAX_PAGES) {
+      fail("max_pages_exceeds_frozen_cap", `config.max_pages ${cfg.max_pages} exceeds frozen cap ${EXT01_CONSTANTS.FROZEN_MAX_PAGES}`);
+    } else if (cfg.max_pages !== EXT01_CONSTANTS.FROZEN_MAX_PAGES) {
+      fail("invalid_max_pages", `config.max_pages ${cfg.max_pages} cannot override frozen cap ${EXT01_CONSTANTS.FROZEN_MAX_PAGES}`);
     }
   }
 
-  // 2. Initial Supply & Anchor Slot
+  // 3. Initial Supply & Standardized Anchor-Slot Provenance
+  // Anchor slot MUST be derived strictly from initial finalized getTokenSupply result.context.slot.
   const initSupply = validateSupplyResponse(bundle.initial_supply, "initial_supply", null);
   if (!initSupply.ok) {
     fail("initial_supply_failed", initSupply.reason);
   }
-  const anchorSlot = bundle.anchor_slot ?? (initSupply.ok ? initSupply.slot : null);
-  if (!Number.isSafeInteger(anchorSlot) || anchorSlot < 0) {
-    fail("missing_anchor_slot", "Valid integer anchor_slot is required");
+  const anchorSlot = initSupply.ok ? initSupply.slot : null;
+
+  if (anchorSlot === null) {
+    fail("missing_anchor_slot", "Valid integer anchor slot from initial finalized getTokenSupply result.context.slot is required");
+  } else {
+    // If a separate bundle.anchor_slot field is present, it must equal initial_supply.result.context.slot exactly.
+    if (bundle.anchor_slot !== undefined && bundle.anchor_slot !== anchorSlot) {
+      fail(
+        "anchor_slot_mismatch",
+        `bundle.anchor_slot (${String(bundle.anchor_slot)}) does not match initial finalized getTokenSupply result.context.slot (${anchorSlot})`,
+      );
+    }
   }
 
-  // 3. Sequential Paginated Enumeration
+  // Validate explicit anchor_provenance record (method, commitment, lp_mint, response_context_slot, timestamp_utc)
+  const prov = bundle.anchor_provenance;
+  if (!prov || typeof prov !== "object" || Array.isArray(prov)) {
+    fail(
+      "missing_anchor_provenance",
+      "bundle.anchor_provenance is required (method, commitment, lp_mint, response_context_slot, timestamp_utc)",
+    );
+  } else {
+    if (prov.method !== EXT01_CONSTANTS.SUPPLY_METHOD) {
+      fail("invalid_anchor_provenance", `anchor_provenance.method must be ${EXT01_CONSTANTS.SUPPLY_METHOD}, got ${String(prov.method)}`);
+    }
+    if (prov.commitment !== EXT01_CONSTANTS.COMMITMENT) {
+      fail("invalid_anchor_provenance", `anchor_provenance.commitment must be ${EXT01_CONSTANTS.COMMITMENT}, got ${String(prov.commitment)}`);
+    }
+    if (prov.lp_mint !== EXT01_CONSTANTS.LP_MINT) {
+      fail("invalid_anchor_provenance", `anchor_provenance.lp_mint must be ${EXT01_CONSTANTS.LP_MINT}, got ${String(prov.lp_mint)}`);
+    }
+    if (!Number.isSafeInteger(prov.response_context_slot) || (anchorSlot !== null && prov.response_context_slot !== anchorSlot)) {
+      fail(
+        "anchor_slot_mismatch",
+        `anchor_provenance.response_context_slot (${String(prov.response_context_slot)}) must match initial getTokenSupply result.context.slot (${String(anchorSlot)})`,
+      );
+    }
+    if (typeof prov.timestamp_utc !== "string" || !ISO_UTC_RE.test(prov.timestamp_utc)) {
+      fail("invalid_anchor_provenance", `anchor_provenance.timestamp_utc must be a valid UTC ISO-8601 timestamp, got ${String(prov.timestamp_utc)}`);
+    }
+  }
+
+  // Validate config.min_context_slot matches the derived anchor_slot
+  if (cfg && typeof cfg === "object" && !Array.isArray(cfg)) {
+    if (!Number.isSafeInteger(cfg.min_context_slot) || cfg.min_context_slot < 0) {
+      fail("missing_or_invalid_min_context_slot", `config.min_context_slot must be a non-negative integer, got ${String(cfg.min_context_slot)}`);
+    } else if (anchorSlot !== null && cfg.min_context_slot !== anchorSlot) {
+      fail(
+        "min_context_slot_mismatch",
+        `config.min_context_slot (${cfg.min_context_slot}) must equal anchor_slot (${anchorSlot})`,
+      );
+    }
+  }
+
+  // 4. Sequential Paginated Enumeration
+  const effectiveMaxPages = EXT01_CONSTANTS.FROZEN_MAX_PAGES;
   const pages = bundle.pages;
   if (!Array.isArray(pages) || pages.length === 0) {
     fail("missing_pages", "pages array must be non-empty");
@@ -297,14 +489,17 @@ export function validateExt01Bundle(bundle, opts = {}) {
   if (Array.isArray(pages)) {
     for (let i = 0; i < pages.length; i++) {
       const pageNum = i + 1;
-      if (pageNum > maxPages) {
-        fail("page_cap_exceeded", `Exceeded max_pages=${maxPages}`);
+      if (pageNum > effectiveMaxPages) {
+        fail("page_cap_exceeded", `Exceeded max_pages=${effectiveMaxPages}`);
         break;
       }
       const p = pages[i];
       if (!p || typeof p !== "object") {
         fail("malformed_provider_response", `Page ${pageNum} is not an object`);
         break;
+      }
+      if (p.request !== undefined) {
+        validatePageRequestEvidence(p.request, pageNum, anchorSlot, fail);
       }
       if (p.timeout === true) {
         fail("rpc_timeout", `Page ${pageNum} timed out`);
@@ -329,7 +524,7 @@ export function validateExt01Bundle(bundle, opts = {}) {
         fail("malformed_provider_response", `Page ${pageNum} invalid result.context.slot`);
         break;
       }
-      if (Number.isSafeInteger(anchorSlot) && ctxSlot < anchorSlot) {
+      if (anchorSlot !== null && ctxSlot < anchorSlot) {
         fail("slot_below_anchor", `Page ${pageNum} context slot ${ctxSlot} < anchor_slot ${anchorSlot}`);
       }
       minObservedSlot = minObservedSlot === null ? ctxSlot : Math.min(minObservedSlot, ctxSlot);
@@ -398,8 +593,8 @@ export function validateExt01Bundle(bundle, opts = {}) {
           fail("trailing_pages_after_null_cursor", `Found ${pages.length - 1 - i} extra page(s) after null cursor`);
         }
         break;
-      } else if (pageNum === maxPages) {
-        fail("page_cap_exhausted", `Reached max_pages=${maxPages} with non-null paginationKey`);
+      } else if (pageNum === effectiveMaxPages) {
+        fail("page_cap_exhausted", `Reached max_pages=${effectiveMaxPages} with non-null paginationKey`);
         break;
       } else if (i === pages.length - 1) {
         fail("incomplete_pagination", `Pagination ended at page ${pageNum} with non-null paginationKey`);
@@ -408,17 +603,17 @@ export function validateExt01Bundle(bundle, opts = {}) {
     }
   }
 
-  // 4. Final Supply Read
+  // 5. Final Supply Read
   const finalSupply = validateSupplyResponse(
     bundle.final_supply,
     "final_supply",
-    Number.isSafeInteger(anchorSlot) ? anchorSlot : null,
+    anchorSlot,
   );
   if (!finalSupply.ok) {
     fail("final_supply_failed", finalSupply.reason);
   }
 
-  // 5. Supply Reconciliation (BigInt exact)
+  // 6. Supply Reconciliation (BigInt exact)
   let initialSupplyMatch = false;
   let finalSupplyMatch = false;
   let supplyDriftDetected = false;
@@ -449,8 +644,8 @@ export function validateExt01Bundle(bundle, opts = {}) {
     valid: passed,
     pagination_completed: paginationCompletedCleanly,
     pages_processed: Array.isArray(pages) ? pages.length : 0,
-    limit: expectedLimit,
-    max_pages: maxPages,
+    limit: EXT01_CONSTANTS.FROZEN_LIMIT,
+    max_pages: effectiveMaxPages,
     anchor_slot: anchorSlot,
     observed_slot_range: { min: minObservedSlot, max: maxObservedSlot },
     initial_supply_raw: initSupply.ok ? initSupply.amount.toString() : null,
@@ -475,12 +670,29 @@ export function validateExt01Bundle(bundle, opts = {}) {
   };
 }
 
+function printUsage(stream = process.stdout) {
+  stream.write(
+    [
+      "Usage: node scripts/d1/ext01_offline_validator.mjs --input <bundle.json>",
+      "       node scripts/d1/ext01_offline_validator.mjs --help",
+      "",
+      "Strictly offline validator for D-1-FISHIN-RO-001-EXT-01 enumeration bundles.",
+      "Exit codes: 0 = PARTIALLY VERIFIED, 1 = BLOCKED, 2 = invalid CLI usage.",
+      "",
+    ].join("\n"),
+  );
+}
+
 // CLI entrypoint (offline file inspection only)
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
 if (isMain) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    printUsage(process.stdout);
+    process.exit(0);
+  }
   const inputIdx = process.argv.indexOf("--input");
   if (inputIdx === -1 || !process.argv[inputIdx + 1]) {
-    console.error("Usage: node ext01_offline_validator.mjs --input <bundle.json>");
+    printUsage(process.stderr);
     process.exit(2);
   }
   const rawText = readFileSync(process.argv[inputIdx + 1], "utf8");
