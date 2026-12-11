@@ -15,12 +15,12 @@
 
 Complete before `2026-12-14T08:00:00Z` from the `GraveYield/grave-indexer` repository root:
 1. Verify and record `GraveYield/grave-indexer` revisions using the two-revision distinction:
-   - **Validator implementation revision (`validator_implementation_commit_sha`):** The exact commit containing the reviewed, corrected `scripts/d1/ext01_offline_validator.mjs` and `scripts/d1/ext01_offline_validator.test.mjs`. *(Status prior to owner commit: `UNCOMMITTED_PENDING_OWNER_COMMIT` — record the actual commit SHA here after the owner commits the corrected validator and regression tests.)*
+   - **Validator implementation revision (`validator_implementation_commit_sha`):** `47fb8179e005337987f8007b7ac65438bd067778` (the exact commit containing the reviewed, corrected `scripts/d1/ext01_offline_validator.mjs` and `scripts/d1/ext01_offline_validator.test.mjs`).
    - **Execution checkout revision (`execution_checkout_commit_sha`):** The actual `git rev-parse HEAD` at the time of the EXT-01 operation, recorded at runtime in `reports/manifest.json` alongside `git branch --show-current`.
-   - Use a reviewed checkout containing the pinned validator implementation commit. If the execution checkout is later than `<validator_implementation_commit_sha>`, verify before starting that the implementation commit is an ancestor of `HEAD` and that neither validator file has changed since that commit:
+   - Use a reviewed checkout containing the pinned validator implementation commit. If the execution checkout is later than `47fb8179e005337987f8007b7ac65438bd067778`, verify before starting that the implementation commit is an ancestor of `HEAD` and that neither validator file has changed since that commit:
      ```bash
-     git merge-base --is-ancestor <validator_implementation_commit_sha> HEAD
-     git diff --quiet <validator_implementation_commit_sha> HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
+     git merge-base --is-ancestor 47fb8179e005337987f8007b7ac65438bd067778 HEAD
+     git diff --quiet 47fb8179e005337987f8007b7ac65438bd067778 HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
      ```
 2. Create an isolated evidence directory outside any git repo:
    ```bash

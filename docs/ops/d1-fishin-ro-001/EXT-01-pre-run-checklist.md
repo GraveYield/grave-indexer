@@ -16,12 +16,12 @@
 
 ## 2. Repository & Code Revision Verification (Two-Revision Distinction)
 
-- [ ] **Validator implementation revision (`validator_implementation_commit_sha`):** Confirm the owner-committed revision containing the corrected `scripts/d1/ext01_offline_validator.mjs` and `scripts/d1/ext01_offline_validator.test.mjs` is recorded in the runbook before the window. *(Status prior to owner commit: `UNCOMMITTED_PENDING_OWNER_COMMIT` — cannot be pinned until the owner commits the local review-correction changes.)*
+- [ ] **Validator implementation revision (`validator_implementation_commit_sha`):** `47fb8179e005337987f8007b7ac65438bd067778` (exact commit containing the corrected `scripts/d1/ext01_offline_validator.mjs` and `scripts/d1/ext01_offline_validator.test.mjs`).
 - [ ] **Execution checkout revision (`execution_checkout_commit_sha`):** Record the actual runtime `git rev-parse HEAD` and `git branch --show-current` in `reports/manifest.json`.
 - [ ] **Ancestor & validator immutability check (when checkout is later than the pinned validator implementation commit):**
   ```bash
-  git merge-base --is-ancestor <validator_implementation_commit_sha> HEAD
-  git diff --quiet <validator_implementation_commit_sha> HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
+  git merge-base --is-ancestor 47fb8179e005337987f8007b7ac65438bd067778 HEAD
+  git diff --quiet 47fb8179e005337987f8007b7ac65438bd067778 HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
   ```
 - [ ] `GraveYield/graveyield-protocol` reference baseline recorded (`main @ b7291c5ad2c101e4ef9ed23a02bace33f5a7b9fb`, PR #155).
 - [ ] Confirm `git status` is clean and no evidence output directory resides inside a git-tracked path.
