@@ -8,9 +8,9 @@
 
 > **Preparation vs. Execution Boundary & Unresolved Owner Prerequisites:**  
 > This runbook is a **preparation artifact**. Only `sethoshi18` may initiate Mainnet RPC calls, and **only** during `[2026-12-14T08:00:00Z, 2026-12-14T09:00:00Z)`. Do not run any Mainnet command before `08:00 UTC` or at/after `09:00 UTC`, and never configure automatic retries outside the window.  
-> **Remaining owner prerequisite before operational validation can pass:**  
-> - **Owner-approved via `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01`:** `limit = 1000`, `max_pages = 20`, Helius provider / existing `SNAPSHOTTER_RPC_URL` endpoint reference, and narrow waiver for existing PR #43 unsigned commits.  
-> - **STILL PENDING:** Explicit owner entry of the **exact bare lowercase Helius hostname string** for `SNAPSHOTTER_RPC_URL` (no URL, port, path, query, or API key). Until that exact string is recorded and pinned, `ext01_offline_validator.mjs` fails closed (`provider_hostname_approval_missing`).
+> **Owner Amendment 01 (`D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01`):**  
+> - **Owner-approved:** `limit = 1000`, `max_pages = 20`, Helius provider / existing `SNAPSHOTTER_RPC_URL` configuration with exact bare lowercase hostname `mainnet.helius-rpc.com`, and narrow owner waiver for existing PR #43 unsigned commits.  
+> - **Preserved ceilings:** Multi-page enumeration remains non-atomic (maximum classification `PARTIALLY VERIFIED`, never `VERIFIED`), and supplied-manifest SHA-256 checks do not establish cryptographic provider/source or remote RPC request authenticity.
 
 ---
 
@@ -18,28 +18,26 @@
 
 Complete before `2026-12-14T08:00:00Z` from the `GraveYield/grave-indexer` repository root:
 1. Verify and record `GraveYield/grave-indexer` revisions using the two-revision distinction:
-   - **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `6ad65f5b0408d8b5828aaa1ca1f80534161a1e19`.
-   - **Current validator implementation revision (`validator_implementation_commit_sha`):** `ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214`.
+   - **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214`.
+   - **Current validator implementation revision (`validator_implementation_commit_sha`):** `6c71621e3423293c2d2ff8c271aa42477e595a94`.
    - **Execution checkout revision (`execution_checkout_commit_sha`):** The actual `git rev-parse HEAD` at the time of the EXT-01 operation, recorded at runtime in `reports/manifest.json` alongside `git branch --show-current`.
    - Verify before starting that the pinned implementation commit is an ancestor of `HEAD` and that neither validator file has changed since that commit:
      ```bash
-     git merge-base --is-ancestor ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214 HEAD
-     git diff --quiet ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214 HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
+     git merge-base --is-ancestor 6c71621e3423293c2d2ff8c271aa42477e595a94 HEAD
+     git diff --quiet 6c71621e3423293c2d2ff8c271aa42477e595a94 HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
      ```
 2. Create an isolated evidence directory outside any git repo:
    ```bash
    mkdir -p ~/ext01-evidence/2026-12-14-run/{raw,logs,reports,hashes}
    ```
 3. Record local tool versions in `reports/env-versions.txt` (`node -v`, `sha256sum --version | head -n 1`, `date -u +"%Y-%m-%dT%H:%M:%SZ"`).
-4. Verify `SNAPSHOTTER_RPC_URL` is set and inspect its bare lowercase hostname against the **owner-confirmed Helius hostname** (once explicitly confirmed by the owner) **without ever printing the URL, API key, or query string**:
+4. Verify `SNAPSHOTTER_RPC_URL` is set and its bare lowercase hostname matches the **owner-approved Helius hostname** (`mainnet.helius-rpc.com`, per `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01`) **without ever printing the URL, API key, or query string**:
    ```bash
    node -e '
    const raw = process.env.SNAPSHOTTER_RPC_URL || "";
    if (!raw) { console.error("SNAPSHOTTER_RPC_URL=UNSET"); process.exit(1); }
    const host = new URL(raw).hostname.toLowerCase();
-   const approved = process.env.EXT01_OWNER_CONFIRMED_HELIUS_HOST || "";
-   if (!approved) { console.error("PROVIDER_HOST_APPROVAL_MISSING"); process.exit(1); }
-   if (host !== approved.toLowerCase()) { console.error("PROVIDER_HOST_BLOCKED"); process.exit(1); }
+   if (host !== "mainnet.helius-rpc.com") { console.error("PROVIDER_HOST_BLOCKED"); process.exit(1); }
    console.log(`SNAPSHOTTER_RPC_URL=SET endpoint_hostname=${host}`);
    '
    ```

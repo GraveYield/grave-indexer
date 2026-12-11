@@ -12,19 +12,19 @@
 
 - [ ] **Owner authorization active:** `D-1-FISHIN-RO-001-EXT-01` confirmed `APPROVED` in `GraveYield/grave-indexer` (`docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-authorization-2026-12-10.md`, PR #36 / PR #37).
 - [x] **Numeric pagination limits owner-approved (`D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01`):** `limit = 1000`, `max_pages = 20` approved in `docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-amendment-01-2026-12-11.md`; enforced via `config.pagination_limits_approval_ref: "D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01"`.
-- [ ] **BLOCKER — Exact bare Helius hostname string:** Owner confirmed Helius / existing `SNAPSHOTTER_RPC_URL` in Amendment 01 without exposing credentials, but has not yet supplied the exact bare lowercase hostname string. Obtain that exact bare hostname string and pin `APPROVED_HELIUS_HOSTNAMES` / `APPROVED_HOSTNAME_REF` before execution.
+- [x] **Exact bare Helius hostname owner-approved (`D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01`):** `mainnet.helius-rpc.com` confirmed and approved for `SNAPSHOTTER_RPC_URL` in `docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-amendment-01-2026-12-11.md`; enforced via `provider_identity.hostname_approval_ref: "D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01"`.
 - [ ] **Window check:** Current UTC time is within `[2026-12-14T08:00:00Z, 2026-12-14T09:00:00Z)`. **Zero RPC calls are permitted before `08:00 UTC` or at/after `09:00 UTC`.**
 - [ ] **Operator & environment confirmed:** Executed solely by `sethoshi18` from the `owner-controlled Termux workspace`; all three (`authorization_id`, `operator`, `execution_environment`) are validated fail-closed by the offline validator.
 
 ## 2. Repository & Code Revision Verification (Two-Revision Distinction)
 
-- [ ] **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `6ad65f5b0408d8b5828aaa1ca1f80534161a1e19`.
-- [ ] **Current validator implementation revision (`validator_implementation_commit_sha`):** `ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214`.
+- [ ] **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214`.
+- [ ] **Current validator implementation revision (`validator_implementation_commit_sha`):** `6c71621e3423293c2d2ff8c271aa42477e595a94`.
 - [ ] **Execution checkout revision (`execution_checkout_commit_sha`):** Record the actual runtime `git rev-parse HEAD` and `git branch --show-current` in `reports/manifest.json`.
 - [ ] **Ancestor & validator immutability check:**
   ```bash
-  git merge-base --is-ancestor ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214 HEAD
-  git diff --quiet ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214 HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
+  git merge-base --is-ancestor 6c71621e3423293c2d2ff8c271aa42477e595a94 HEAD
+  git diff --quiet 6c71621e3423293c2d2ff8c271aa42477e595a94 HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
   ```
 - [ ] `GraveYield/graveyield-protocol` reference baseline recorded (`main @ b7291c5ad2c101e4ef9ed23a02bace33f5a7b9fb`, PR #155).
 - [ ] Confirm `git status` is clean and no evidence output directory resides inside a git-tracked path.
@@ -54,9 +54,7 @@
   const raw = process.env.SNAPSHOTTER_RPC_URL || "";
   if (!raw) { console.error("SNAPSHOTTER_RPC_URL=UNSET"); process.exit(1); }
   const host = new URL(raw).hostname.toLowerCase();
-  const approved = process.env.EXT01_OWNER_CONFIRMED_HELIUS_HOST || "";
-  if (!approved) { console.error("PROVIDER_HOST_APPROVAL_MISSING"); process.exit(1); }
-  if (host !== approved.toLowerCase()) { console.error("PROVIDER_HOST_BLOCKED"); process.exit(1); }
+  if (host !== "mainnet.helius-rpc.com") { console.error("PROVIDER_HOST_BLOCKED"); process.exit(1); }
   console.log(`SNAPSHOTTER_RPC_URL=SET endpoint_hostname=${host}`);
   '
   ```

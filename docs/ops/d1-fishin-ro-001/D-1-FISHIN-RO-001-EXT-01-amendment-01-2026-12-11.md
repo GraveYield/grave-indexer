@@ -1,6 +1,6 @@
 # D-1-FISHIN-RO-001-EXT-01 — Owner Decision Amendment 01
 
-**Pagination Limits, Helius Provider/Endpoint Confirmation, and PR #43 Commit-Signature Waiver**
+**Pagination Limits, Helius Hostname Confirmation, and PR #43 Commit-Signature Waiver**
 
 - **Amendment ID:** `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01`
 - **Parent authorization:** `D-1-FISHIN-RO-001`
@@ -8,8 +8,8 @@
 - **Repository:** `GraveYield/grave-indexer` (PR #43)
 - **Owner:** `sethoshi18`
 - **Approval Date:** `2026-12-11` UTC (`2026-12-12` PHT)
-- **Approval Reference:** Owner's explicit decision in the governing governance conversation (`2026-12-11` UTC / `2026-12-12` PHT)
-- **Overall Status:** **PARTIALLY APPROVED — Pagination limits (`1000` / `20`) and PR #43 unsigned-commit waiver APPROVED; exact bare Helius hostname string STILL PENDING explicit owner entry**
+- **Approval Reference:** Owner's explicit approvals in the governing governance conversation (`2026-12-11` UTC / `2026-12-12` PHT)
+- **Overall Status:** **OWNER-APPROVED** (Pagination limits `1000` / `20`, exact bare Helius hostname `mainnet.helius-rpc.com`, and narrow PR #43 unsigned-commit waiver all explicitly approved by `sethoshi18`)
 
 ---
 
@@ -27,13 +27,13 @@ The controlling authorization (`D-1-FISHIN-RO-001-EXT-01`) requires a fixed dete
 
 ---
 
-## 2. Decision B — Helius Provider, Endpoint Reference, and Hostname Confirmation (`PROVIDER/ENDPOINT CONFIRMED; EXACT BARE HOSTNAME STRING PENDING`)
+## 2. Decision B — Helius Provider, Endpoint Reference, and Exact Hostname (`APPROVED`)
 
 - **Provider:** **Helius** — confirmed by owner (`sethoshi18`).
 - **Endpoint:** Existing **`SNAPSHOTTER_RPC_URL`** configuration — confirmed by owner (`sethoshi18`); no secret URL, API key, or credentials are exposed or modified.
-- **Hostname approval status:** Owner confirmed hostname approval in principle without exposing any secret URL or credentials, **but did not yet specify the exact bare lowercase hostname string** (e.g., whether `SNAPSHOTTER_RPC_URL` resolves to `mainnet.helius-rpc.com` or a tenant-specific Helius subdomain).
-- **Fail-closed enforcement preserved:** Per PR #43 Finding 5 and Amendment 01 §2, `mainnet.helius-rpc.com` is **not** inferred or assumed merely because it appeared in earlier preparation code. `EXT01_CONSTANTS.APPROVED_HELIUS_HOSTNAMES` remains empty (`[]`) and `EXT01_CONSTANTS.APPROVED_HOSTNAME_REF` remains `null` until the owner enters the exact bare lowercase hostname string (no `https://`, port, path, query string, or API key). Operational hostname validation remains **BLOCKED** (`provider_hostname_approval_missing`) until that exact string is recorded.
-- Cluster identity remains separately verified through structured `getGenesisHash` (`5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d`), and hostname confirmation does not establish cryptographic provider authenticity or infrastructure independence.
+- **Confirmed exact bare lowercase hostname:** **`mainnet.helius-rpc.com`** — explicitly confirmed and approved by owner (`sethoshi18`) solely for the `D-1-FISHIN-RO-001-EXT-01` operation.
+- **Validator enforcement:** Pinned in `EXT01_CONSTANTS.APPROVED_HELIUS_HOSTNAMES = ["mainnet.helius-rpc.com"]` with `EXT01_CONSTANTS.APPROVED_HOSTNAME_REF = "D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01"`. The validator accepts only this exact bare lowercase hostname with `provider_identity.hostname_approval_ref === "D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01"` and rejects any URL scheme, port, path, query string, credential, uppercase string, or alternate hostname fail-closed.
+- **Boundary preserved:** This hostname confirmation does **not** establish cryptographic provider/source authenticity or infrastructure independence. Cluster identity remains separately verified through structured `getGenesisHash` (`5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d`).
 
 ---
 
