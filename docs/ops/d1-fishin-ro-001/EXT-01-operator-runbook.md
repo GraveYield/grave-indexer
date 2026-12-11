@@ -8,10 +8,9 @@
 
 > **Preparation vs. Execution Boundary & Unresolved Owner Prerequisites:**  
 > This runbook is a **preparation artifact**. Only `sethoshi18` may initiate Mainnet RPC calls, and **only** during `[2026-12-14T08:00:00Z, 2026-12-14T09:00:00Z)`. Do not run any Mainnet command before `08:00 UTC` or at/after `09:00 UTC`, and never configure automatic retries outside the window.  
-> **Two owner decisions remain required before operational validation can pass:**  
-> 1. **Canonical owner approval of numeric pagination limits** (`limit` and `max_pages`; proposed `1000` / `20` appear in draft runbook PR #39 @ `f8d4986`, which explicitly does not amend `D-1-FISHIN-RO-001-EXT-01`).  
-> 2. **Explicit owner confirmation of the exact Helius endpoint hostname** for `SNAPSHOTTER_RPC_URL` (no source-backed owner approval exists yet).  
-> Until both owner decisions are recorded and wired in, `ext01_offline_validator.mjs` fails closed (`BLOCKED`).
+> **Remaining owner prerequisite before operational validation can pass:**  
+> - **Owner-approved via `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01`:** `limit = 1000`, `max_pages = 20`, Helius provider / existing `SNAPSHOTTER_RPC_URL` endpoint reference, and narrow waiver for existing PR #43 unsigned commits.  
+> - **STILL PENDING:** Explicit owner entry of the **exact bare lowercase Helius hostname string** for `SNAPSHOTTER_RPC_URL` (no URL, port, path, query, or API key). Until that exact string is recorded and pinned, `ext01_offline_validator.mjs` fails closed (`provider_hostname_approval_missing`).
 
 ---
 
@@ -19,7 +18,7 @@
 
 Complete before `2026-12-14T08:00:00Z` from the `GraveYield/grave-indexer` repository root:
 1. Verify and record `GraveYield/grave-indexer` revisions using the two-revision distinction:
-   - **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214`.
+   - **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `6ad65f5b0408d8b5828aaa1ca1f80534161a1e19`.
    - **Current validator implementation revision (`validator_implementation_commit_sha`):** `ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214`.
    - **Execution checkout revision (`execution_checkout_commit_sha`):** The actual `git rev-parse HEAD` at the time of the EXT-01 operation, recorded at runtime in `reports/manifest.json` alongside `git branch --show-current`.
    - Verify before starting that the pinned implementation commit is an ancestor of `HEAD` and that neither validator file has changed since that commit:
@@ -91,8 +90,8 @@ Issue **one sequential request at a time** (never concurrent) with canonical par
 - `commitment: "finalized"`
 - `encoding: "base64"` (strictly pinned; `jsonParsed`, `base58`, and `base64+zstd` are prohibited)
 - `filters: [{ memcmp: { offset: 0, bytes: "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB" } }]` (no `dataSize` filter)
-- `limit`: owner-approved deterministic page limit (proposed `1000` — **pending canonical owner amendment to `D-1-FISHIN-RO-001-EXT-01`**)
-- `max_pages`: owner-approved safety page cap (proposed `20` — **pending canonical owner amendment to `D-1-FISHIN-RO-001-EXT-01`**)
+- `limit: 1000` (owner-approved via `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01`)
+- `max_pages: 20` (owner-approved via `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01`)
 - `withContext: true` (canonical key; do not use `with_context`)
 - `minContextSlot: <anchor_slot>` (canonical key; do not use `min_context_slot`)
 - `paginationKey`: omitted/`null` on Page 1; exact `result.value.paginationKey` from previous page thereafter (canonical key; do not use `pagination_key`).

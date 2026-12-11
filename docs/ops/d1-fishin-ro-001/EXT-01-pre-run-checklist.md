@@ -11,14 +11,14 @@
 ## 1. Governance & Authorization Confirmation
 
 - [ ] **Owner authorization active:** `D-1-FISHIN-RO-001-EXT-01` confirmed `APPROVED` in `GraveYield/grave-indexer` (`docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-authorization-2026-12-10.md`, PR #36 / PR #37).
-- [ ] **BLOCKER — Numeric pagination limits owner approval:** Canonical `D-1-FISHIN-RO-001-EXT-01` authorization does not specify numeric `limit` or `max_pages` (proposed `1000` and `20` appear only in draft runbook PR #39 @ `f8d4986`, which explicitly states it does not amend `D-1-FISHIN-RO-001-EXT-01`). Obtain explicit canonical owner approval and record `config.pagination_limits_approval_ref` before execution.
-- [ ] **BLOCKER — Helius endpoint hostname owner confirmation:** No source-backed owner approval exists for a specific Helius hostname (such as `mainnet.helius-rpc.com`). Obtain explicit owner confirmation of the exact hostname and record `provider_identity.hostname_approval_ref` before execution.
+- [x] **Numeric pagination limits owner-approved (`D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01`):** `limit = 1000`, `max_pages = 20` approved in `docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-amendment-01-2026-12-11.md`; enforced via `config.pagination_limits_approval_ref: "D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01"`.
+- [ ] **BLOCKER — Exact bare Helius hostname string:** Owner confirmed Helius / existing `SNAPSHOTTER_RPC_URL` in Amendment 01 without exposing credentials, but has not yet supplied the exact bare lowercase hostname string. Obtain that exact bare hostname string and pin `APPROVED_HELIUS_HOSTNAMES` / `APPROVED_HOSTNAME_REF` before execution.
 - [ ] **Window check:** Current UTC time is within `[2026-12-14T08:00:00Z, 2026-12-14T09:00:00Z)`. **Zero RPC calls are permitted before `08:00 UTC` or at/after `09:00 UTC`.**
 - [ ] **Operator & environment confirmed:** Executed solely by `sethoshi18` from the `owner-controlled Termux workspace`; all three (`authorization_id`, `operator`, `execution_environment`) are validated fail-closed by the offline validator.
 
 ## 2. Repository & Code Revision Verification (Two-Revision Distinction)
 
-- [ ] **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214`.
+- [ ] **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `6ad65f5b0408d8b5828aaa1ca1f80534161a1e19`.
 - [ ] **Current validator implementation revision (`validator_implementation_commit_sha`):** `ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214`.
 - [ ] **Execution checkout revision (`execution_checkout_commit_sha`):** Record the actual runtime `git rev-parse HEAD` and `git branch --show-current` in `reports/manifest.json`.
 - [ ] **Ancestor & validator immutability check:**
@@ -38,7 +38,7 @@
 - [ ] **Provider, Secret Ref & Owner-Confirmed Hostname Identity:** Helius via `config.endpoint_secret_ref: "SNAPSHOTTER_RPC_URL"` **only** (Alchemy `GY_REVALIDATION_RPC_URL` excluded), plus `provider_identity` (`provider: "helius"`, `endpoint_secret_ref: "SNAPSHOTTER_RPC_URL"`, `classification_method: "hostname_allowlist"`, bare lowercase `endpoint_hostname`, and `hostname_approval_ref` once owner-confirmed — never a URL, port, path, query, or credential).
 - [ ] **Method, Commitment & Pinned Encoding:** `getProgramAccountsV2`, `commitment: "finalized"`, `encoding: "base64"` (strictly pinned; `jsonParsed`, `base58`, and `base64+zstd` rejected), `withContext: true`, `memcmp` at offset `0` on LP mint, **no** `dataSize` filter.
 - [ ] **Canonical Request Keys Only:** Use canonical field names (`token_program`, `withContext`, `minContextSlot`, `paginationKey`, `encoding`); legacy/duplicate aliases (`programId`, `with_context`, `min_context_slot`, `pagination_key`) fail closed.
-- [ ] **Pagination Limits (Pending Canonical Owner Approval):** Proposed `limit = 1000`, `max_pages = 20` remain unapproved until canonical owner approval is recorded (`pagination_limits_approval_ref`). Do not alter approved values during the window.
+- [ ] **Pagination Limits (Owner-Approved via `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01`):** `limit = 1000`, `max_pages = 20` (`config.pagination_limits_approval_ref: "D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01"`). Do not alter approved values during the window.
 
 ## 4. Anchor Slot Provenance (Established at Window Start)
 
