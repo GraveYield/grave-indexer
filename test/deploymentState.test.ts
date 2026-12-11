@@ -436,4 +436,53 @@ describe("program-level gating (review regression 9)", () => {
       void expected;
     }
   });
+
+  test("strictly read-only mode (allowSimulation: false): skips program-level sims, payer check, and faucet even on ready deployment with funded payer", async () => {
+    const state = freshState();
+    installReadyWorld(state);
+    const fundedPayer = await Keypair.generate();
+    state.balances.set(fundedPayer.publicKey.toBase58(), 50_000_000);
+    const baseRpc = mockRpc(state);
+    const strictReadOnlyRpc = {
+      getAccountInfo: baseRpc.getAccountInfo.bind(baseRpc),
+      getSlot: baseRpc.getSlot.bind(baseRpc),
+      async getBalance() {
+        throw new Error("forbidden in read-only mode: getBalance");
+      },
+      async requestAirdrop() {
+        throw new Error("forbidden in read-only mode: requestAirdrop");
+      },
+      async getLatestBlockhash() {
+        throw new Error("forbidden in read-only mode: getLatestBlockhash");
+      },
+      async simulateTransaction() {
+        throw new Error("forbidden in read-only mode: simulateTransaction");
+      },
+      async sendTransaction() {
+        throw new Error("forbidden in read-only mode: sendTransaction");
+      },
+    } as unknown as Connection;
+
+    const report = await runEvidencePathVerification({
+      connection: strictReadOnlyRpc,
+      cluster: "devnet",
+      scannerProgramId: SCANNER,
+      vaultProgramId: VAULT,
+      payer: fundedPayer,
+      allowFaucet: false,
+      allowSimulation: false,
+      nowUnixSeconds: 1_760_000_000,
+    });
+    assert.equal(report.deployment.classification, "ready");
+    assert.equal(report.allPass, true);
+    assert.equal(report.payerAddress, "", "read-only mode must not resolve payer");
+    assert.equal(report.payerFunded, false, "read-only mode must not check payer balance");
+    assert.equal(state.airdropCalls.length, 0);
+    const programCases = report.cases.filter((c) => c.layer === "program-live");
+    assert.equal(programCases.length, 1);
+    assert.equal(programCases[0]!.caseId, "program-level-batch");
+    assert.equal(programCases[0]!.skipped, true);
+    assert.match(programCases[0]!.description, /allowSimulation: false/);
+    assert.ok(report.cases.some((c) => c.layer === "verifier-live" && !c.skipped && c.pass));
+  });
 });

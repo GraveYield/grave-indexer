@@ -1,35 +1,61 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// DEF-1 regression battery — CI workflow trigger integrity (D5-DEF-1).
+// CI workflow trigger & Category A boundary regression battery.
 //
-// Recording: the `ci.yml` push trigger was found corrupted as
-// `branches: ain]` (a mangled `[main]`), which silently disabled ALL
-// push-triggered CI on `main`: pull_request runs kept firing, but a
-// push that landed on `main` without an accompanying PR branch ran no
-// CI at all. The trigger has been corrected on `main`; this battery
-// LOCKS the corrected structure in place so the corruption can never
-// silently return.
+// Enforces:
+// 1. DEF-1 push-trigger integrity on `.github/workflows/ci.yml` (`branches: [main]`,
+//    preventing the historical `branches: ain]` corruption).
+// 2. Category A PR-CI boundary (owner decision 2026-12-11): ordinary CI
+//    (`.github/workflows/ci.yml`) is strictly local — zero public-cluster RPC
+//    endpoints (no Devnet, Testnet, or Mainnet URLs), no `devnet-smoke` job,
+//    no `DEVNET_RPC_URL`, no `smoke:devnet` invocation, and no repository secrets.
+// 3. Separate manual-only read-only Devnet workflow
+//    (`.github/workflows/devnet-evidence-smoke.yml`):
+//    - Triggered ONLY by `workflow_dispatch` (never `pull_request`, `push`,
+//      `schedule`, or `repository_dispatch`).
+//    - Requires explicit operator acknowledgement (`confirm_devnet_read_only`)
+//      verified before checkout or RPC execution.
+//    - Enforces strictly read-only execution (`DEVNET_SMOKE_READ_ONLY: "1"` and
+//      `smoke:devnet:readonly`), zero secrets, zero `PAYER_KEY_FILE`, and only
+//      the public Devnet endpoint (rejecting any Testnet or Mainnet endpoint).
 //
-// Like test/publishWorkflowEndpointWiring.test.ts and
-// test/claimsReview.test.ts, this validates the LIVE workflow text
-// structurally — no YAML dependency, no network, fully offline. The
-// minimal indentation-aware parser below is intentionally tiny: it
-// resolves the top-level `on:`, `permissions:`, and `jobs:` blocks.
-//
-// TESTNET BOUNDARY (TN-D-6 Option 2): the workflow must not gain any
-// RPC endpoint (HTTP, HTTPS, WS, or WSS) beyond the pre-existing
-// public DEVNET smoke literal — no Testnet/Mainnet endpoint may be
-// introduced by any future edit that passes this file.
+// Validates live workflow text structurally — zero YAML dependency, zero network,
+// strictly offline (Category A).
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const CI_WORKFLOW_PATH = "../.github/workflows/ci.yml";
-const yml = readFileSync(new URL(CI_WORKFLOW_PATH, import.meta.url), "utf8");
+const DEVNET_WORKFLOW_PATH = "../.github/workflows/devnet-evidence-smoke.yml";
+const PACKAGE_JSON_PATH = "../package.json";
 
-const ALLOWED_WORKFLOW_ENDPOINTS = new Set(["https://api.devnet.solana.com"]);
+const ciYml = readFileSync(new URL(CI_WORKFLOW_PATH, import.meta.url), "utf8");
+const devnetYml = readFileSync(new URL(DEVNET_WORKFLOW_PATH, import.meta.url), "utf8");
+const pkgJson = JSON.parse(readFileSync(new URL(PACKAGE_JSON_PATH, import.meta.url), "utf8")) as {
+  scripts: Record<string, string>;
+};
+
+const EMPTY_ALLOWLIST: ReadonlySet<string> = new Set();
+const DEVNET_ONLY_ALLOWLIST: ReadonlySet<string> = new Set(["https://api.devnet.solana.com"]);
 const ENDPOINT_LITERAL_RE = /(?:https?|wss?):\/\/[^\s"'`)]+/gi;
+
+/** Strip YAML `#` comments outside quoted strings for structural inspection. */
+function stripComments(text: string): string {
+  return text
+    .split("\n")
+    .map((line) => {
+      const idx = line.indexOf("#");
+      if (idx < 0) return line;
+      // Preserve lines where `#` is inside quotes; otherwise strip comment tail.
+      const before = line.slice(0, idx);
+      const singleQuotes = (before.match(/'/g) ?? []).length;
+      const doubleQuotes = (before.match(/"/g) ?? []).length;
+      if (singleQuotes % 2 === 1 || doubleQuotes % 2 === 1) return line;
+      return before.trimEnd();
+    })
+    .join("\n");
+}
 
 /** A (shallow) structural parse: map keys at a given indent level to their raw block text. */
 function blockAt(text: string, key: string, indent: number): string | null {
@@ -48,6 +74,20 @@ function blockAt(text: string, key: string, indent: number): string | null {
   return lines.slice(start, end).join("\n");
 }
 
+/** Extract immediate child key names at `childIndent` inside a YAML block. */
+function childKeysAt(block: string, childIndent: number): string[] {
+  const keys: string[] = [];
+  const prefix = " ".repeat(childIndent);
+  for (const rawLine of stripComments(block).split("\n").slice(1)) {
+    if (!rawLine.startsWith(prefix)) continue;
+    const rest = rawLine.slice(childIndent);
+    if (rest.startsWith(" ") || rest.trim().length === 0) continue;
+    const m = rest.match(/^([a-zA-Z0-9_-]+):/);
+    if (m && m[1]) keys.push(m[1]);
+  }
+  return keys;
+}
+
 /** Extract a flow-sequence (`[a, b]`) or block-sequence (`- a`) from a `<key>: <value>` line. */
 function sequenceValues(block: string, key: string): string[] {
   const m = block.match(new RegExp(`^\\s*${key}:\\s*(.*)$`, "m"));
@@ -61,7 +101,6 @@ function sequenceValues(block: string, key: string): string[] {
       .map((s) => s.trim().replace(/^['"]|['"]$/g, ""))
       .filter((s) => s.length > 0);
   }
-  // block sequence: continuation lines starting with `- value`
   const values: string[] = [];
   for (const line of block.split("\n").slice(1)) {
     const bm = line.match(/^\s*-\s+(.*)$/);
@@ -112,138 +151,187 @@ function assertLeastPrivilegePermissions(text: string): void {
   );
 }
 
-/** Extract all HTTP(S) and WS(S) endpoint literals from raw workflow text. */
+/** Extract all HTTP(S) and WS(S) endpoint literals from non-comment workflow lines. */
 function extractEndpoints(text: string): string[] {
-  return [...text.matchAll(ENDPOINT_LITERAL_RE)].map((m) => m[0]);
+  return [...stripComments(text).matchAll(ENDPOINT_LITERAL_RE)].map((m) => m[0]);
 }
 
 /** Assert that every HTTP(S)/WS(S) endpoint literal in the workflow is explicitly allowlisted. */
 function assertAllowedWorkflowEndpoints(
   text: string,
-  allowed: ReadonlySet<string> = ALLOWED_WORKFLOW_ENDPOINTS,
+  allowed: ReadonlySet<string>,
+  label: string,
 ): void {
   const disallowed = extractEndpoints(text).filter((e) => !allowed.has(e));
   assert.deepEqual(
     disallowed,
     [],
-    `ci.yml must not introduce RPC endpoints beyond the public devnet smoke literal; found: ${JSON.stringify(disallowed)}`,
+    `${label} contains disallowed RPC endpoint(s): ${JSON.stringify(disallowed)}`,
   );
 }
 
-describe("ci.yml — DEF-1 push-trigger integrity", () => {
-  test("the workflow declares a push trigger", () => {
-    const onBlock = blockAt(yml, "on:", 0);
-    assert.ok(onBlock, "top-level `on:` trigger block not found");
-  });
+/** Assert that a workflow's `on:` block declares ONLY the expected trigger keys. */
+function assertExactTriggers(text: string, expectedTriggers: string[], label: string): void {
+  const onBlock = blockAt(text, "on:", 0);
+  assert.ok(onBlock, `${label}: top-level \`on:\` trigger block not found`);
+  const actual = childKeysAt(onBlock, 2).sort();
+  assert.deepEqual(
+    actual,
+    [...expectedTriggers].sort(),
+    `${label}: triggers must be exactly ${JSON.stringify(expectedTriggers)}; got ${JSON.stringify(actual)}`,
+  );
+}
 
-  test("push trigger fires on exactly [main] — the corrupted `ain]` form can never return", () => {
-    const onBlock = blockAt(yml, "on:", 0);
-    assert.ok(onBlock, "top-level `on:` trigger block not found");
+describe("ci.yml — DEF-1 trigger integrity & Category A strictly-local boundary", () => {
+  test("retains push ([main]) and pull_request triggers and blocks historical DEF-1 `ain]` corruption", () => {
+    assertExactTriggers(ciYml, ["push", "pull_request"], "ci.yml");
+    const onBlock = blockAt(ciYml, "on:", 0)!;
     const pushBlock = blockAt(onBlock, "push:", 2);
     assert.ok(pushBlock, "`on.push` block not found");
     const branches = sequenceValues(pushBlock, "branches");
     assert.deepEqual(branches, ["main"], `on.push.branches must be exactly [main]; got: ${JSON.stringify(branches)}`);
-    // The literal corruption recorded in DEF-1 must never reappear anywhere.
-    assert.doesNotMatch(yml, /branches:\s*ain\]?/, "corrupted DEF-1 trigger form detected");
-    assert.doesNotMatch(yml, /branches:\s*\[\s*['"]?ain['"]?\s*\]/, "corrupted DEF-1 trigger form detected");
+    assert.doesNotMatch(ciYml, /branches:\s*ain\]?/, "corrupted DEF-1 trigger form detected");
+    assert.doesNotMatch(ciYml, /branches:\s*\[\s*['"]?ain['"]?\s*\]/, "corrupted DEF-1 trigger form detected");
   });
 
-  test("the pull_request trigger remains present (PR gating is unchanged)", () => {
-    const onBlock = blockAt(yml, "on:", 0);
-    assert.ok(onBlock, "top-level `on:` trigger block not found");
-    const prBlock = blockAt(onBlock, "pull_request:", 2);
-    assert.ok(prBlock, "`on.pull_request` block not found");
+  test("contains ONLY the local build-and-test job and NO devnet-smoke job", () => {
+    assert.match(ciYml, /^name: ci$/m, "workflow name must be `ci`");
+    assertLeastPrivilegePermissions(ciYml);
+    const jobsBlock = blockAt(ciYml, "jobs:", 0);
+    assert.ok(jobsBlock, "`jobs:` block not found");
+    const jobKeys = childKeysAt(jobsBlock, 2);
+    assert.deepEqual(
+      jobKeys,
+      ["build-and-test"],
+      `ci.yml must contain ONLY local job ["build-and-test"]; got ${JSON.stringify(jobKeys)}`,
+    );
+    assert.equal(blockAt(jobsBlock, "devnet-smoke:", 2), null, "ci.yml must not declare devnet-smoke");
   });
 
-  test("the workflow is structurally well-formed: name, top-level permissions (contents: read), and both declared jobs exist", () => {
-    assert.match(yml, /^name: ci$/m, "workflow name must be `ci`");
-    assertLeastPrivilegePermissions(yml);
-    const jobs = blockAt(yml, "jobs:", 0);
-    assert.ok(jobs, "`jobs:` block not found");
-    assert.ok(blockAt(jobs, "build-and-test:", 2), "job `build-and-test` not found");
-    assert.ok(blockAt(jobs, "devnet-smoke:", 2), "job `devnet-smoke` not found");
-    const smoke = blockAt(jobs, "devnet-smoke:", 2);
-    assert.match(smoke ?? "", /^\s+needs:\s+build-and-test\s*$/m, "devnet-smoke must depend on build-and-test");
+  test("Category A boundary: ci.yml injects ZERO public-cluster endpoints, ZERO DEVNET_RPC_URL, and ZERO smoke:devnet scripts", () => {
+    const activeCi = stripComments(ciYml);
+    assertAllowedWorkflowEndpoints(ciYml, EMPTY_ALLOWLIST, "ci.yml");
+    assert.doesNotMatch(activeCi, /api\.devnet\.solana\.com/i, "ci.yml must not reference public Devnet endpoint");
+    assert.doesNotMatch(activeCi, /api\.testnet\.solana\.com/i, "ci.yml must not reference public Testnet endpoint");
+    assert.doesNotMatch(activeCi, /api\.mainnet-beta\.solana\.com/i, "ci.yml must not reference public Mainnet endpoint");
+    assert.doesNotMatch(activeCi, /\bDEVNET_RPC_URL\b/, "ci.yml must not set DEVNET_RPC_URL");
+    assert.doesNotMatch(activeCi, /smoke:devnet/, "ci.yml must not invoke smoke:devnet");
+    assert.doesNotMatch(activeCi, /devnetSmoke\.test\.ts/, "ci.yml must not invoke devnetSmoke.test.ts");
+  });
+
+  test("scripts invoked by ci.yml (build:sdk, test:offline) do not inject public RPC endpoints or invoke smoke:devnet", () => {
+    for (const scriptName of ["build:sdk", "test:offline"]) {
+      const cmd = pkgJson.scripts[scriptName];
+      assert.ok(cmd, `package.json missing script ${scriptName}`);
+      assert.doesNotMatch(cmd, /DEVNET_RPC_URL|MAINNET_RPC_URL|TESTNET_RPC_URL/, `${scriptName} must not set RPC URLs`);
+      assert.doesNotMatch(cmd, /https?:\/\/|wss?:\/\//i, `${scriptName} must not embed network endpoints`);
+      assert.doesNotMatch(cmd, /smoke:devnet/, `${scriptName} must not invoke smoke:devnet`);
+    }
+  });
+
+  test("Category A regression: re-introducing devnet-smoke or any public RPC endpoint into ci.yml fails", () => {
+    const withDevnetUrl = `${ciYml}\n          DEVNET_RPC_URL: https://api.devnet.solana.com\n`;
+    assert.throws(
+      () => assertAllowedWorkflowEndpoints(withDevnetUrl, EMPTY_ALLOWLIST, "ci.yml"),
+      /https:\/\/api\.devnet\.solana\.com/,
+    );
+
+    const withTestnetWss = `${ciYml}\n          TESTNET_WS_URL: wss://api.testnet.solana.com\n`;
+    assert.throws(
+      () => assertAllowedWorkflowEndpoints(withTestnetWss, EMPTY_ALLOWLIST, "ci.yml"),
+      /wss:\/\/api\.testnet\.solana\.com/,
+    );
   });
 
   test("permissions regression: removing, elevating, or expanding top-level permissions fails", () => {
-    const withoutPermissions = yml.replace(/^permissions:\n(?:[ \t]+.*\n)*/m, "");
+    const withoutPermissions = ciYml.replace(/^permissions:\n(?:[ \t]+.*\n)*/m, "");
     assert.throws(
       () => assertLeastPrivilegePermissions(withoutPermissions),
       /top-level `permissions:` block not found/,
     );
 
-    const elevatedWrite = yml.replace("contents: read", "contents: write");
+    const elevatedWrite = ciYml.replace("contents: read", "contents: write");
     assert.throws(
       () => assertLeastPrivilegePermissions(elevatedWrite),
       /top-level permissions must be pinned to exactly/,
     );
 
-    const extraScope = yml.replace("contents: read", "contents: read\n  id-token: write");
+    const extraScope = ciYml.replace("contents: read", "contents: read\n  id-token: write");
     assert.throws(
       () => assertLeastPrivilegePermissions(extraScope),
       /top-level permissions must be pinned to exactly/,
     );
 
-    const scalarPermissions = yml.replace(/^permissions:\n[ \t]+contents: read/m, "permissions: write-all");
+    const scalarPermissions = ciYml.replace(/^permissions:\n[ \t]+contents: read/m, "permissions: write-all");
     assert.throws(
       () => assertLeastPrivilegePermissions(scalarPermissions),
       /must be an explicit mapping/,
     );
   });
 
-  test("testnet boundary: the ONLY HTTP(S)/WS(S) RPC endpoint literal in the workflow is the pre-existing public devnet endpoint", () => {
-    assertAllowedWorkflowEndpoints(yml);
-    assert.match(yml, /api\.devnet\.solana\.com/, "the devnet smoke endpoint literal must remain intact");
+  test("no secrets and no credential-bearing material in ci.yml", () => {
+    assert.doesNotMatch(stripComments(ciYml), /secrets\./, "ci.yml must not reference repository secrets");
+  });
+});
+
+describe("devnet-evidence-smoke.yml — manual-only, acknowledged, strictly read-only Devnet boundary", () => {
+  test("triggers ONLY on workflow_dispatch (never pull_request, push, schedule, or repository_dispatch)", () => {
+    assert.match(devnetYml, /^name: devnet-evidence-smoke$/m, "workflow name must be `devnet-evidence-smoke`");
+    assertExactTriggers(devnetYml, ["workflow_dispatch"], "devnet-evidence-smoke.yml");
+    assertLeastPrivilegePermissions(devnetYml);
   });
 
-  test("testnet boundary regression: ws:// and wss:// endpoints are detected and enforced by the same allowlist policy", () => {
-    const withWssTestnet = `${yml}\n          TESTNET_WS_URL: wss://api.testnet.solana.com\n`;
-    assert.throws(
-      () => assertAllowedWorkflowEndpoints(withWssTestnet),
-      /wss:\/\/api\.testnet\.solana\.com/,
-    );
-
-    const withWsTestnet = `${yml}\n          TESTNET_WS_URL: ws://api.testnet.solana.com\n`;
-    assert.throws(
-      () => assertAllowedWorkflowEndpoints(withWsTestnet),
-      /ws:\/\/api\.testnet\.solana\.com/,
-    );
-
-    const withHttpTestnet = `${yml}\n          TESTNET_RPC_URL: http://api.testnet.solana.com\n`;
-    assert.throws(
-      () => assertAllowedWorkflowEndpoints(withHttpTestnet),
-      /http:\/\/api\.testnet\.solana\.com/,
-    );
-
-    const withHttpsTestnet = `${yml}\n          TESTNET_RPC_URL: https://api.testnet.solana.com\n`;
-    assert.throws(
-      () => assertAllowedWorkflowEndpoints(withHttpsTestnet),
-      /https:\/\/api\.testnet\.solana\.com/,
-    );
-
-    // Positive case: explicitly allowlisted endpoint remains accepted.
-    assert.doesNotThrow(() =>
-      assertAllowedWorkflowEndpoints("env:\n  DEVNET_RPC_URL: https://api.devnet.solana.com\n"),
-    );
-
-    // Policy consistency: an explicitly allowlisted WebSocket endpoint would be accepted
-    // when permitted by the allowlist, proving scheme handling is uniform rather than blanket-banned.
-    const explicitWsAllowlist = new Set(["https://api.devnet.solana.com", "wss://api.devnet.solana.com"]);
-    assert.doesNotThrow(() =>
-      assertAllowedWorkflowEndpoints(
-        "env:\n  DEVNET_RPC_URL: https://api.devnet.solana.com\n  DEVNET_WS_URL: wss://api.devnet.solana.com\n",
-        explicitWsAllowlist,
-      ),
-    );
+  test("trigger regression: adding pull_request, push, or schedule to devnet-evidence-smoke.yml fails", () => {
+    for (const forbidden of ["pull_request:", "push:", "schedule:", "repository_dispatch:"]) {
+      const mutated = devnetYml.replace("  workflow_dispatch:", `  ${forbidden}\n  workflow_dispatch:`);
+      assert.throws(
+        () => assertExactTriggers(mutated, ["workflow_dispatch"], "devnet-evidence-smoke.yml"),
+        /triggers must be exactly/,
+      );
+    }
   });
 
-  test("no secrets and no credential-bearing material in ci.yml (the devnet smoke is keyless)", () => {
-    assert.doesNotMatch(yml, /secrets\./, "ci.yml must not reference repository secrets");
-    for (const secretName of ["SNAPSHOTTER_RPC_URL", "GY_REVALIDATION_RPC_URL", "GY_CLAIMS_PRODUCER_TOKEN", "DEVNET_RPC_URL"]) {
-      // DEVNET_RPC_URL in ci.yml is a plain public-endpoint env literal, not a secret reference —
-      // only `${{ secrets.DEVNET_RPC_URL }}` would be a secret wiring.
-      assert.doesNotMatch(yml, new RegExp(`secrets\\.${secretName}\\b`), `${secretName} must never be wired as a secret in ci.yml`);
+  test("requires explicit operator acknowledgement input and enforces it before checkout/RPC", () => {
+    const active = stripComments(devnetYml);
+    assert.match(active, /confirm_devnet_read_only:/, "must declare confirm_devnet_read_only input");
+    assert.match(active, /required:\s*true/, "operator acknowledgement input must be required: true");
+    assert.match(
+      active,
+      /I acknowledge authorized read-only public Devnet RPC/,
+      "must enforce exact operator acknowledgement phrase",
+    );
+    const guardPos = active.indexOf("Verify explicit operator acknowledgement");
+    const checkoutPos = active.indexOf("actions/checkout@");
+    assert.ok(guardPos > 0 && checkoutPos > guardPos, "acknowledgement guard must run before checkout");
+  });
+
+  test("enforces strictly read-only Devnet execution (DEVNET_SMOKE_READ_ONLY=1, smoke:devnet:readonly, no payer/secrets/Testnet/Mainnet)", () => {
+    const active = stripComments(devnetYml);
+    assertAllowedWorkflowEndpoints(devnetYml, DEVNET_ONLY_ALLOWLIST, "devnet-evidence-smoke.yml");
+    assert.match(active, /DEVNET_RPC_URL:\s*https:\/\/api\.devnet\.solana\.com/, "must target only public Devnet");
+    assert.match(active, /DEVNET_SMOKE_READ_ONLY:\s*["']?1["']?/, "must set DEVNET_SMOKE_READ_ONLY=1");
+    assert.match(active, /pnpm run smoke:devnet:readonly/, "must run smoke:devnet:readonly");
+    assert.doesNotMatch(active, /secrets\./, "must not reference repository secrets");
+    assert.doesNotMatch(active, /PAYER_KEY_FILE/, "must not configure PAYER_KEY_FILE");
+    assert.doesNotMatch(active, /SUBMIT\s*=/, "must not enable transaction submission");
+    assert.doesNotMatch(active, /allowFaucet:\s*true/, "must not enable faucet");
+
+    const readonlyScript = pkgJson.scripts["smoke:devnet:readonly"];
+    assert.ok(readonlyScript, "package.json must define smoke:devnet:readonly");
+    assert.match(readonlyScript, /DEVNET_SMOKE_READ_ONLY=1/, "smoke:devnet:readonly must enforce DEVNET_SMOKE_READ_ONLY=1");
+  });
+
+  test("endpoint regression: adding Testnet or Mainnet endpoints to devnet-evidence-smoke.yml fails", () => {
+    for (const url of [
+      "https://api.testnet.solana.com",
+      "wss://api.testnet.solana.com",
+      "https://api.mainnet-beta.solana.com",
+    ]) {
+      const mutated = `${devnetYml}\n          EXTRA_URL: ${url}\n`;
+      assert.throws(
+        () => assertAllowedWorkflowEndpoints(mutated, DEVNET_ONLY_ALLOWLIST, "devnet-evidence-smoke.yml"),
+        /disallowed RPC endpoint/,
+      );
     }
   });
 });

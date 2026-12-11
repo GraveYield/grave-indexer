@@ -79,6 +79,8 @@ import {
 
 const DEVNET_RPC = process.env.DEVNET_RPC_URL;
 const SKIP = !DEVNET_RPC;
+const READ_ONLY_ONLY =
+  process.env.DEVNET_SMOKE_READ_ONLY === "1" || process.env.DEVNET_SMOKE_READ_ONLY === "true";
 
 /**
  * Optional operator opt-in: when these are set, the configured oracle
@@ -210,6 +212,7 @@ describe("devnet evidence-path smoke (read-only + simulation)", { skip: SKIP }, 
       scannerProgramId: DEVNET_SCANNER_PROGRAM_ID,
       vaultProgramId: DEVNET_VAULT_PROGRAM_ID,
       allowFaucet: false,
+      allowSimulation: !READ_ONLY_ONLY,
     });
     assert.equal(
       report.deployment.classification,
@@ -223,6 +226,12 @@ describe("devnet evidence-path smoke (read-only + simulation)", { skip: SKIP }, 
     console.log(`  configured activity_oracle:      ${report.configuredActivityOracle ?? "(unavailable)"}`);
     console.log(`  configured launch_price_oracle:  ${report.configuredLaunchPriceOracle ?? "(unavailable)"}`);
     console.log(`  payer: ${report.payerAddress || "(not resolved — program stage skipped)"} (funded: ${report.payerFunded})`);
+    if (READ_ONLY_ONLY) {
+      assert.equal(report.payerAddress, "", "read-only mode must not resolve a payer keypair");
+      assert.equal(report.payerFunded, false, "read-only mode must not fund or check payer balance");
+      const progBatch = report.cases.find((c) => c.caseId === "program-level-batch");
+      assert.ok(progBatch?.skipped, "read-only mode must skip program-level simulation batch");
+    }
     const failures = report.cases.filter((c) => !c.pass);
     assert.deepEqual(
       failures.map((c) => c.caseId),

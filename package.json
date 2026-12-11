@@ -24,6 +24,7 @@
     "test:offline": "pnpm run build:sdk && node --test --import tsx/esm --test-reporter=spec 'test/*.test.ts'",
     "test:d1": "node --test --import tsx/esm --test-reporter=spec test/d1FishinRoHarness.test.ts",
     "smoke:devnet": "node --test --import tsx/esm --test-reporter=spec --test-name-pattern='devnet' 'test/devnetSmoke.test.ts'",
+    "smoke:devnet:readonly": "DEVNET_SMOKE_READ_ONLY=1 node --test --import tsx/esm --test-reporter=spec --test-name-pattern='devnet' 'test/devnetSmoke.test.ts'",
     "collect": "tsx src/cli.ts collect",
     "verify-path": "tsx src/cli.ts verify-path",
     "cli": "tsx src/cli.ts",
