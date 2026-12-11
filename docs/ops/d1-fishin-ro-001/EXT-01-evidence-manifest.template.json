@@ -6,13 +6,15 @@
   "operator": "sethoshi18",
   "execution_environment": "owner-controlled Termux workspace",
   "approved_window_utc": "2026-12-14T08:00:00Z/2026-12-14T09:00:00Z",
+  "approved_window_boundary_semantics": "inclusive start (2026-12-14T08:00:00Z), exclusive hard expiration (2026-12-14T09:00:00Z)",
   "utc_collection_started": "PENDING",
   "utc_collection_completed": "PENDING",
   "repositories": {
     "grave_indexer": {
       "repo": "GraveYield/grave-indexer",
       "branch": "NOT COLLECTED",
-      "validator_implementation_commit_sha": "bd0cd8df0e33f5364477286dba50df579a372b62",
+      "prior_validator_implementation_commit_sha": "bd0cd8df0e33f5364477286dba50df579a372b62",
+      "validator_implementation_commit_sha": "2ed5989c9f793d8f91b7d58ea2d86694f930ddb7",
       "execution_checkout_commit_sha": "NOT COLLECTED",
       "validator_files_unchanged_since_implementation": "NOT COLLECTED"
     },
@@ -33,6 +35,16 @@
     "lp_mint": "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB",
     "token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
   },
+  "provider_identity": {
+    "provider": "helius",
+    "endpoint_secret_ref": "SNAPSHOTTER_RPC_URL",
+    "classification_method": "hostname_allowlist",
+    "endpoint_hostname": "NOT COLLECTED",
+    "approved_hostname_allowlist": [
+      "mainnet.helius-rpc.com"
+    ],
+    "note": "Hostname classification is non-secret provider-identity evidence, distinct from Mainnet-Beta getGenesisHash (cluster identity) and not independent cryptographic attestation of provider ownership."
+  },
   "rpc_configuration": {
     "cluster": "solana:mainnet-beta",
     "expected_genesis_hash": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
@@ -40,6 +52,7 @@
     "endpoint_secret_ref": "SNAPSHOTTER_RPC_URL",
     "method": "getProgramAccountsV2",
     "commitment": "finalized",
+    "encoding": "base64",
     "token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
     "lp_mint": "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB",
     "filters": [
@@ -80,10 +93,12 @@
       "minContextSlot": "PENDING"
     },
     "initial_supply_raw": "NOT COLLECTED",
+    "initial_supply_decimals": "NOT COLLECTED",
     "initial_supply_slot": "NOT COLLECTED",
     "final_supply_raw": "NOT COLLECTED",
+    "final_supply_decimals": "NOT COLLECTED",
     "final_supply_slot": "NOT COLLECTED",
-    "decimals": "NOT COLLECTED"
+    "decimals_match": "NOT COLLECTED"
   },
   "pagination_summary": {
     "page_count": "NOT COLLECTED",
@@ -102,12 +117,24 @@
     "duplicate_count": "NOT COLLECTED",
     "initial_supply_match": "NOT COLLECTED",
     "final_supply_match": "NOT COLLECTED",
-    "supply_drift_detected": "NOT COLLECTED"
+    "supply_drift_detected": "NOT COLLECTED",
+    "decimals_match": "NOT COLLECTED"
   },
   "validation_outcomes": {
     "offline_validator_status": "PENDING",
+    "evidence_binding_status": "PENDING",
+    "evidence_authenticity_verified": "NOT COLLECTED",
+    "redaction_scan_status": "PENDING",
+    "sha256sums_verification_status": "PENDING",
     "anomalies": [],
     "failures": []
+  },
+  "evidence_binding": {
+    "sha256sums_file": "hashes/SHA256SUMS",
+    "genesis_file": "raw/00_genesis_hash.json",
+    "initial_supply_file": "raw/01_initial_supply.json",
+    "page_files": [],
+    "final_supply_file": "raw/99_final_supply.json"
   },
   "evidence_files": [
     {
@@ -124,6 +151,7 @@
   "known_limitations": [
     "Multi-page getProgramAccountsV2 enumeration is non-atomic; equal pre/post supply does not rule out transfers during pagination.",
     "Maximum defensible classification for a successful EXT-01 run is PARTIALLY VERIFIED (never VERIFIED).",
+    "Standalone offline validation without --evidence-dir verifies bundle structure and reconciliation only (UNBOUND_STRUCTURAL_ONLY); raw-file authenticity requires --evidence-dir verification against SHA256SUMS.",
     "EXT-01 does not establish beneficial ownership, custody attribution, UNCX locker status (GY-OPS-RB-05), or sink-ledger approval (OD-3).",
     "Does not satisfy any D5 operational acceptance gate (0/9) or authorize OD-5, OD-6, or OD-7."
   ],
