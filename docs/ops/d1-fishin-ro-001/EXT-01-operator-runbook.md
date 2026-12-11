@@ -19,13 +19,13 @@
 
 Complete before `2026-12-14T08:00:00Z` from the `GraveYield/grave-indexer` repository root:
 1. Verify and record `GraveYield/grave-indexer` revisions using the two-revision distinction:
-   - **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `f1ec8060da06105e7ba600b26440a27e3bf4e844`.
-   - **Current validator implementation revision (`validator_implementation_commit_sha`):** `6ad65f5b0408d8b5828aaa1ca1f80534161a1e19`.
+   - **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214`.
+   - **Current validator implementation revision (`validator_implementation_commit_sha`):** `ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214`.
    - **Execution checkout revision (`execution_checkout_commit_sha`):** The actual `git rev-parse HEAD` at the time of the EXT-01 operation, recorded at runtime in `reports/manifest.json` alongside `git branch --show-current`.
    - Verify before starting that the pinned implementation commit is an ancestor of `HEAD` and that neither validator file has changed since that commit:
      ```bash
-     git merge-base --is-ancestor 6ad65f5b0408d8b5828aaa1ca1f80534161a1e19 HEAD
-     git diff --quiet 6ad65f5b0408d8b5828aaa1ca1f80534161a1e19 HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
+     git merge-base --is-ancestor ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214 HEAD
+     git diff --quiet ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214 HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
      ```
 2. Create an isolated evidence directory outside any git repo:
    ```bash

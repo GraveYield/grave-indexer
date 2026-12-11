@@ -13,8 +13,8 @@
     "grave_indexer": {
       "repo": "GraveYield/grave-indexer",
       "branch": "NOT COLLECTED",
-      "prior_validator_implementation_commit_sha": "f1ec8060da06105e7ba600b26440a27e3bf4e844",
-      "validator_implementation_commit_sha": "6ad65f5b0408d8b5828aaa1ca1f80534161a1e19",
+      "prior_validator_implementation_commit_sha": "6ad65f5b0408d8b5828aaa1ca1f80534161a1e19",
+      "validator_implementation_commit_sha": "ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214",
       "execution_checkout_commit_sha": "NOT COLLECTED",
       "validator_files_unchanged_since_implementation": "NOT COLLECTED"
     },
@@ -49,7 +49,7 @@
     "endpoint_secret_ref": "SNAPSHOTTER_RPC_URL",
     "classification_method": "hostname_allowlist",
     "endpoint_hostname": "NOT COLLECTED",
-    "hostname_approval_status": "UNAPPROVED_PENDING_OWNER_CONFIRMATION",
+    "hostname_approval_status": "UNAPPROVED_PENDING_EXACT_HOSTNAME_STRING",
     "hostname_approval_ref": "PENDING_OWNER_CONFIRMATION",
     "approved_hostname_allowlist": [],
     "note": "No source-backed owner approval exists yet for a specific Helius hostname; provider identity validation remains BLOCKED until explicit owner confirmation is recorded. Hostname classification is distinct from Mainnet-Beta getGenesisHash (cluster identity) and does not establish provider/source authenticity."
@@ -74,11 +74,11 @@
     ],
     "with_context": true,
     "min_context_slot": "PENDING",
-    "proposed_limit": 1000,
-    "proposed_max_pages": 20,
-    "pagination_limits_approval_status": "UNAPPROVED_PROPOSED_PENDING_OWNER_AMENDMENT",
-    "pagination_limits_approval_ref": "PENDING_OWNER_AMENDMENT",
-    "pagination_limits_provenance_note": "limit=1000 and max_pages=20 appear in draft runbook PR #39 (f8d4986, explicitly non-amending), not in canonical D-1-FISHIN-RO-001-EXT-01 authorization (PR #36/#37). Validator fails closed until canonical owner approval is recorded.",
+    "limit": 1000,
+    "max_pages": 20,
+    "pagination_limits_approval_status": "OWNER_APPROVED_VIA_AMENDMENT_01",
+    "pagination_limits_approval_ref": "D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01",
+    "pagination_limits_provenance_note": "Owner-approved via D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01 (docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-amendment-01-2026-12-11.md).",
     "data_size_filter": null
   },
   "anchor_and_supply": {
@@ -180,7 +180,7 @@
     "Multi-page getProgramAccountsV2 enumeration is non-atomic; equal pre/post supply does not rule out transfers during pagination.",
     "Maximum defensible classification for a successful EXT-01 run is PARTIALLY VERIFIED (never VERIFIED).",
     "SHA-256 verification under --evidence-dir establishes supplied-manifest file integrity and payload/request-artifact consistency only; provider/source authenticity and actual RPC request authenticity remain UNVERIFIED without an independently trusted cryptographic provenance mechanism.",
-    "Numeric pagination limits (proposed 1000 / 20) and exact Helius endpoint hostname remain UNAPPROVED / BLOCKED until explicit owner confirmation is recorded.",
+    "Pagination limits (1000 / 20) are owner-approved via D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01; exact bare Helius endpoint hostname string remains PENDING explicit owner entry (validator fails closed with provider_hostname_approval_missing until entered).",
     "EXT-01 does not establish beneficial ownership, custody attribution, UNCX locker status (GY-OPS-RB-05), or sink-ledger approval (OD-3).",
     "Does not satisfy any D5 operational acceptance gate (0/9) or authorize OD-5, OD-6, or OD-7."
   ],

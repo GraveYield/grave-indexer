@@ -18,13 +18,13 @@
 
 ## 2. Repository & Code Revision Verification (Two-Revision Distinction)
 
-- [ ] **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `f1ec8060da06105e7ba600b26440a27e3bf4e844`.
-- [ ] **Current validator implementation revision (`validator_implementation_commit_sha`):** `6ad65f5b0408d8b5828aaa1ca1f80534161a1e19`.
+- [ ] **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214`.
+- [ ] **Current validator implementation revision (`validator_implementation_commit_sha`):** `ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214`.
 - [ ] **Execution checkout revision (`execution_checkout_commit_sha`):** Record the actual runtime `git rev-parse HEAD` and `git branch --show-current` in `reports/manifest.json`.
 - [ ] **Ancestor & validator immutability check:**
   ```bash
-  git merge-base --is-ancestor 6ad65f5b0408d8b5828aaa1ca1f80534161a1e19 HEAD
-  git diff --quiet 6ad65f5b0408d8b5828aaa1ca1f80534161a1e19 HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
+  git merge-base --is-ancestor ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214 HEAD
+  git diff --quiet ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214 HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
   ```
 - [ ] `GraveYield/graveyield-protocol` reference baseline recorded (`main @ b7291c5ad2c101e4ef9ed23a02bace33f5a7b9fb`, PR #155).
 - [ ] Confirm `git status` is clean and no evidence output directory resides inside a git-tracked path.
