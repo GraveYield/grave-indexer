@@ -13,8 +13,8 @@
     "grave_indexer": {
       "repo": "GraveYield/grave-indexer",
       "branch": "NOT COLLECTED",
-      "prior_validator_implementation_commit_sha": "bd0cd8df0e33f5364477286dba50df579a372b62",
-      "validator_implementation_commit_sha": "f1ec8060da06105e7ba600b26440a27e3bf4e844",
+      "prior_validator_implementation_commit_sha": "f1ec8060da06105e7ba600b26440a27e3bf4e844",
+      "validator_implementation_commit_sha": "6ad65f5b0408d8b5828aaa1ca1f80534161a1e19",
       "execution_checkout_commit_sha": "NOT COLLECTED",
       "validator_files_unchanged_since_implementation": "NOT COLLECTED"
     },
@@ -27,7 +27,16 @@
   "target": {
     "cluster": "solana:mainnet-beta",
     "expected_genesis_hash": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
-    "observed_genesis_hash": "NOT COLLECTED",
+    "genesis_operation": {
+      "request": {
+        "provider": "helius",
+        "method": "getGenesisHash"
+      },
+      "httpStatus": "NOT COLLECTED",
+      "request_timestamp_utc": "NOT COLLECTED",
+      "response_timestamp_utc": "NOT COLLECTED",
+      "observed_genesis_hash": "NOT COLLECTED"
+    },
     "pool_address": "B8XWXwV9gdt1VtCKEHW8TiwcVr6484z85dAajHUN28tP",
     "amm_program_id": "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8",
     "base_mint": "CwoUyDERehjuMVuPQdWFLrYKXahFWDxeoJC2gxNjtW1Z",
@@ -40,10 +49,10 @@
     "endpoint_secret_ref": "SNAPSHOTTER_RPC_URL",
     "classification_method": "hostname_allowlist",
     "endpoint_hostname": "NOT COLLECTED",
-    "approved_hostname_allowlist": [
-      "mainnet.helius-rpc.com"
-    ],
-    "note": "Hostname classification is non-secret provider-identity evidence, distinct from Mainnet-Beta getGenesisHash (cluster identity) and not independent cryptographic attestation of provider ownership."
+    "hostname_approval_status": "UNAPPROVED_PENDING_OWNER_CONFIRMATION",
+    "hostname_approval_ref": "PENDING_OWNER_CONFIRMATION",
+    "approved_hostname_allowlist": [],
+    "note": "No source-backed owner approval exists yet for a specific Helius hostname; provider identity validation remains BLOCKED until explicit owner confirmation is recorded. Hostname classification is distinct from Mainnet-Beta getGenesisHash (cluster identity) and does not establish provider/source authenticity."
   },
   "rpc_configuration": {
     "cluster": "solana:mainnet-beta",
@@ -65,8 +74,11 @@
     ],
     "with_context": true,
     "min_context_slot": "PENDING",
-    "limit": 1000,
-    "max_pages": 20,
+    "proposed_limit": 1000,
+    "proposed_max_pages": 20,
+    "pagination_limits_approval_status": "UNAPPROVED_PROPOSED_PENDING_OWNER_AMENDMENT",
+    "pagination_limits_approval_ref": "PENDING_OWNER_AMENDMENT",
+    "pagination_limits_provenance_note": "limit=1000 and max_pages=20 appear in draft runbook PR #39 (f8d4986, explicitly non-amending), not in canonical D-1-FISHIN-RO-001-EXT-01 authorization (PR #36/#37). Validator fails closed until canonical owner approval is recorded.",
     "data_size_filter": null
   },
   "anchor_and_supply": {
@@ -123,7 +135,15 @@
   "validation_outcomes": {
     "offline_validator_status": "PENDING",
     "evidence_binding_status": "PENDING",
-    "evidence_authenticity_verified": "NOT COLLECTED",
+    "evidence_file_integrity_verified": "NOT COLLECTED",
+    "evidence_guarantees": {
+      "file_integrity_against_supplied_manifest": "NOT_CHECKED",
+      "bundle_raw_response_consistency": "NOT_CHECKED",
+      "request_artifact_binding": "NOT_CHECKED",
+      "provider_source_authenticity": "UNVERIFIED",
+      "actual_rpc_request_authenticity": "UNVERIFIED",
+      "operator_recorded_metadata": "OPERATOR_RECORDED_NOT_INDEPENDENTLY_AUTHENTICATED"
+    },
     "redaction_scan_status": "PENDING",
     "sha256sums_verification_status": "PENDING",
     "anomalies": [],
@@ -131,10 +151,18 @@
   },
   "evidence_binding": {
     "sha256sums_file": "hashes/SHA256SUMS",
+    "bundle_file": "reports/bundle.json",
     "genesis_file": "raw/00_genesis_hash.json",
     "initial_supply_file": "raw/01_initial_supply.json",
     "page_files": [],
-    "final_supply_file": "raw/99_final_supply.json"
+    "final_supply_file": "raw/99_final_supply.json",
+    "request_capture_mode": "CAPTURED_SANITIZED_ARTIFACTS",
+    "request_files": {
+      "genesis_file": "raw/00_genesis_hash.request.json",
+      "initial_supply_file": "raw/01_initial_supply.request.json",
+      "page_files": [],
+      "final_supply_file": "raw/99_final_supply.request.json"
+    }
   },
   "evidence_files": [
     {
@@ -151,7 +179,8 @@
   "known_limitations": [
     "Multi-page getProgramAccountsV2 enumeration is non-atomic; equal pre/post supply does not rule out transfers during pagination.",
     "Maximum defensible classification for a successful EXT-01 run is PARTIALLY VERIFIED (never VERIFIED).",
-    "Standalone offline validation without --evidence-dir verifies bundle structure and reconciliation only (UNBOUND_STRUCTURAL_ONLY); raw-file authenticity requires --evidence-dir verification against SHA256SUMS.",
+    "SHA-256 verification under --evidence-dir establishes supplied-manifest file integrity and payload/request-artifact consistency only; provider/source authenticity and actual RPC request authenticity remain UNVERIFIED without an independently trusted cryptographic provenance mechanism.",
+    "Numeric pagination limits (proposed 1000 / 20) and exact Helius endpoint hostname remain UNAPPROVED / BLOCKED until explicit owner confirmation is recorded.",
     "EXT-01 does not establish beneficial ownership, custody attribution, UNCX locker status (GY-OPS-RB-05), or sink-ledger approval (OD-3).",
     "Does not satisfy any D5 operational acceptance gate (0/9) or authorize OD-5, OD-6, or OD-7."
   ],
