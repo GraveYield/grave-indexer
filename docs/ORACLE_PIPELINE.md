@@ -326,9 +326,11 @@ constant, 32 × 0x2a).
 
 ### 6.5 Monitoring requirements (operational contract)
 
-1. **Scheduled smoke** (shipped: `scheduled-evidence-smoke.yml`, daily 06:11
-   UTC, gated on `DEVNET_RPC_URL` / `MAINNET_RPC_URL` secrets, fail-loud,
-   publishes the full JSON report to the job summary).
+1. **Evidence & discovery smoke** (`scheduled-evidence-smoke.yml`, originally
+   daily 06:11 UTC; daily `schedule:` trigger removed under the owner's
+   public-RPC authorization boundary — now `workflow_dispatch`-only with
+   explicit opt-in inputs and operator acknowledgement; see
+   `docs/ops/CI_CATEGORY_A_AND_DEVNET_BOUNDARY.md`).
 2. **Health snapshot** on every cycle (`data/health-snapshot.json`): per-stage
    status (ok/degraded/failing), consecutive-failure counts, last-error names,
    latencies. Alert when overall status ≠ `ok` for two consecutive cycles.
