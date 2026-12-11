@@ -264,7 +264,7 @@ function validatePageRequestEvidence(req, pageNum, anchorSlot, expectedInputCurs
       `Page ${pageNum} request token_program must be ${EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID}, got ${String(tokenProgram)}`,
     );
   }
-  if (req.lp_mint !== undefined && req.lp_mint !== EXT01_CONSTANTS.LP_MINT) {
+  if (req.lp_mint !== EXT01_CONSTANTS.LP_MINT) {
     fail("page_request_config_mismatch", `Page ${pageNum} request lp_mint must be ${EXT01_CONSTANTS.LP_MINT}, got ${String(req.lp_mint)}`);
   }
   const withContext = req.withContext !== undefined ? req.withContext : req.with_context;

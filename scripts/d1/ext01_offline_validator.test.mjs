@@ -931,7 +931,7 @@ describe("EXT-01 Offline Validator — Mandatory Per-Page Request Evidence & Cur
   });
 
   test("54. Page request missing individual required fields -> BLOCKED (page_request_config_mismatch)", () => {
-    for (const field of ["provider", "method", "commitment", "token_program", "filters", "withContext", "minContextSlot", "limit"]) {
+    for (const field of ["provider", "method", "commitment", "token_program", "lp_mint", "filters", "withContext", "minContextSlot", "limit"]) {
       const b = makeValidBundle();
       delete b.pages[0].request[field];
       const res = validateExt01Bundle(b);
