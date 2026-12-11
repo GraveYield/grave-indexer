@@ -1,22 +1,61 @@
 name: scheduled-evidence-smoke
 
-# Scheduled read-only evidence smoke (queue item 9.3 shape, scoped to the
-# Phase 2 pipeline). The point of THIS workflow is the gap between pushes:
-# a degraded devnet deployment, a drifted oracle registration, or an RPC
-# regression is caught daily instead of at the next push.
+# Manual-Only Evidence & Discovery Smoke Workflow (Daily Schedule Removed).
 #
-# Gating: the jobs no-op cleanly when their secret is absent (forks,
-# untrusted PRs, environments without endpoints). Failures are LOUD
-# (the matrix runner exits non-zero) — a silently broken smoke is worse
-# than no smoke. Read-only + simulation only: no key material, no state-
-# mutating transactions, no funding required.
+# AUTHORIZATION BOUNDARY:
+# - The historical daily `schedule:` trigger (`cron: "11 6 * * *"`) was
+#   removed to eliminate automatic public-cluster RPC execution outside
+#   ordinary Category A CI.
+# - TRIGGER: `workflow_dispatch` ONLY. Never triggered automatically by
+#   `schedule`, `pull_request`, `push`, or `repository_dispatch`.
+# - FAIL-CLOSED DEFAULTS: Both `run_devnet_smoke` and `run_mainnet_discovery`
+#   default to `false`. Dispatching with defaults performs zero public-cluster
+#   RPC calls.
+# - OPERATOR ACKNOWLEDGEMENT IS NOT OWNER AUTHORIZATION:
+#   The required `confirm_authorized_smoke` input is a deliberate-execution
+#   safeguard only. Do NOT dispatch this workflow unless separate, explicit
+#   protocol-owner authorization exists for the specific cluster(s) selected.
+#   Devnet authorization does NOT imply Testnet or Mainnet authorization, and
+#   merging CI or documentation changes does NOT authorize public-cluster
+#   execution.
+# - CLUSTER SCOPE NOTE:
+#   - For strictly read-only public Devnet verification without repository
+#     secrets or simulation capability, prefer the dedicated manual-only
+#     workflow `.github/workflows/devnet-evidence-smoke.yml` (also subject to
+#     separate owner authorization).
+#   - `devnet-evidence-path` runs `src/cli.ts verify-path` (no `PAYER_KEY_FILE`
+#     is configured and `allowFaucet` defaults to `false`, so program-level
+#     simulation is skipped unless a funded payer were configured).
+#   - `mainnet-discovery` runs read-only pool discovery (`src/cli.ts discover`,
+#     `MAX_POOLS_PER_SCAN: 400`) against `secrets.MAINNET_RPC_URL` and requires
+#     separate explicit owner authorization before any Mainnet execution.
+# - No GitHub Environment protection is currently configured on
+#   GraveYield/grave-indexer; none is invented here.
 
 on:
-  schedule:
-    # Daily at 06:11 UTC (off the protocol repo's 06:37 smoke so failures
-    # are attributable to one pipeline).
-    - cron: "11 6 * * *"
   workflow_dispatch:
+    inputs:
+      confirm_authorized_smoke:
+        description: >-
+          Type "I acknowledge separately authorized public-RPC smoke" to confirm
+          a deliberate, separately owner-authorized run (acknowledgement does
+          not substitute for owner authorization)
+        required: true
+        type: string
+      run_devnet_smoke:
+        description: >-
+          Opt in to run Devnet verify-path smoke (requires separate Devnet
+          owner authorization; default false)
+        required: false
+        default: false
+        type: boolean
+      run_mainnet_discovery:
+        description: >-
+          Opt in to run Mainnet discovery smoke (requires separate Mainnet
+          owner authorization; default false)
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -28,10 +67,23 @@ concurrency:
 jobs:
   devnet-evidence-path:
     name: devnet evidence-path matrix (read-only)
+    if: ${{ inputs.run_devnet_smoke == true }}
     runs-on: ubuntu-latest
     env:
       DEVNET_RPC_URL: ${{ secrets.DEVNET_RPC_URL }}
     steps:
+      - name: Verify explicit operator acknowledgement
+        shell: bash
+        env:
+          CONFIRM_INPUT: ${{ inputs.confirm_authorized_smoke }}
+        run: |
+          set -euo pipefail
+          EXPECTED="I acknowledge separately authorized public-RPC smoke"
+          if [ "$CONFIRM_INPUT" != "$EXPECTED" ]; then
+            echo "ERROR: Explicit operator acknowledgement did not match required phrase." >&2
+            echo "Refusing to initiate public Devnet RPC. Separate owner authorization is required before dispatch." >&2
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7
         with:
           submodules: recursive
@@ -70,10 +122,23 @@ jobs:
 
   mainnet-discovery:
     name: mainnet discovery smoke (read-only)
+    if: ${{ inputs.run_mainnet_discovery == true }}
     runs-on: ubuntu-latest
     env:
       MAINNET_RPC_URL: ${{ secrets.MAINNET_RPC_URL }}
     steps:
+      - name: Verify explicit operator acknowledgement
+        shell: bash
+        env:
+          CONFIRM_INPUT: ${{ inputs.confirm_authorized_smoke }}
+        run: |
+          set -euo pipefail
+          EXPECTED="I acknowledge separately authorized public-RPC smoke"
+          if [ "$CONFIRM_INPUT" != "$EXPECTED" ]; then
+            echo "ERROR: Explicit operator acknowledgement did not match required phrase." >&2
+            echo "Refusing to initiate public Mainnet RPC. Separate owner authorization is required before dispatch." >&2
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7
         with:
           submodules: recursive
