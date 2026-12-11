@@ -8,7 +8,7 @@
 
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, normalize, relative, resolve } from "node:path";
+import { isAbsolute, normalize, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const EXT01_CONSTANTS = Object.freeze({
@@ -23,7 +23,12 @@ export const EXT01_CONSTANTS = Object.freeze({
   MAINNET_GENESIS_HASH: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
   PROVIDER: "helius",
   ENDPOINT_SECRET_REF: "SNAPSHOTTER_RPC_URL",
-  ALLOWED_HELIUS_HOSTNAMES: Object.freeze(["mainnet.helius-rpc.com"]),
+  // Finding 5: No source-backed owner approval exists for a specific Helius hostname.
+  // Keep empty and fail closed until explicit owner confirmation is recorded.
+  APPROVED_HELIUS_HOSTNAMES: Object.freeze([]),
+  APPROVED_HOSTNAME_REF: null,
+  PROVIDER_HOSTNAME_APPROVAL_STATUS: "UNAPPROVED_PENDING_OWNER_CONFIRMATION",
+  GENESIS_METHOD: "getGenesisHash",
   METHOD: "getProgramAccountsV2",
   SUPPLY_METHOD: "getTokenSupply",
   COMMITMENT: "finalized",
@@ -36,8 +41,13 @@ export const EXT01_CONSTANTS = Object.freeze({
   SPL_TOKEN_PROGRAM_ID: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
   SPL_TOKEN_ACCOUNT_SIZE: 165,
   SPL_TOKEN_MAX_DECIMALS: 255,
-  FROZEN_LIMIT: 1000,
-  FROZEN_MAX_PAGES: 20,
+  // Finding 3: 1000 and 20 appear in draft runbook PR #39 (f8d4986, explicitly non-amending),
+  // NOT in canonical D-1-FISHIN-RO-001-EXT-01 authorization (PR #36/#37).
+  // Fail closed operationally until a canonical owner approval reference is recorded.
+  PROPOSED_LIMIT: 1000,
+  PROPOSED_MAX_PAGES: 20,
+  APPROVED_PAGINATION_LIMITS_REF: null,
+  PAGINATION_LIMITS_APPROVAL_STATUS: "UNAPPROVED_PROPOSED_PENDING_OWNER_AMENDMENT",
 });
 
 const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -46,7 +56,9 @@ const U64_MAX = (1n << 64n) - 1n;
 const ISO_UTC_PARTS_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?Z$/;
 const BARE_HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const SHA256_LINE_RE = /^([0-9a-f]{64})  (.+)$/;
-const SECRET_OR_URL_RE = /(?:https?:\/\/|api[-_]?key|token=|bearer\s|authorization\s*[:=]|[?&#@])/i;
+const SECRET_OR_URL_RE = /(?:https?:\/\/|api[-_]?key|token=|bearer\s|authorization\s*[:=]|[?&#@:/\\])/i;
+const REQUEST_ARTIFACT_SECRET_RE =
+  /(?:https?:\/\/|api[-_]?key|\bbearer\s+\S+|\bauthorization\s*[:=]|\bx-api-key\b|\b(?:access|auth|api|secret|session)?[_-]?token\s*[:=]|\b(?:secret|password|passwd|credential|private[_-]?key)\s*[:=]|\.helius-rpc\.com[/?]|\.g\.alchemy\.com)/i;
 
 const ALLOWED_CONFIG_KEYS = new Set([
   "cluster",
@@ -64,6 +76,7 @@ const ALLOWED_CONFIG_KEYS = new Set([
   "min_context_slot",
   "limit",
   "max_pages",
+  "pagination_limits_approval_ref",
   "data_size_filter",
 ]);
 
@@ -72,7 +85,21 @@ const ALLOWED_PROVIDER_IDENTITY_KEYS = new Set([
   "endpoint_secret_ref",
   "classification_method",
   "endpoint_hostname",
+  "hostname_approval_ref",
 ]);
+
+const ALLOWED_GENESIS_KEYS = new Set([
+  "request",
+  "request_timestamp_utc",
+  "response_timestamp_utc",
+  "httpStatus",
+  "result",
+  "error",
+  "timeout",
+  "operation_sequence",
+]);
+
+const ALLOWED_GENESIS_REQUEST_KEYS = new Set(["provider", "method"]);
 
 const ALLOWED_ANCHOR_PROVENANCE_KEYS = new Set([
   "method",
@@ -114,10 +141,36 @@ const ALLOWED_PAGE_REQUEST_KEYS = new Set([
 
 const ALLOWED_EVIDENCE_BINDING_KEYS = new Set([
   "sha256sums_file",
+  "bundle_file",
   "genesis_file",
   "initial_supply_file",
   "page_files",
   "final_supply_file",
+  "request_files",
+  "request_capture_mode",
+]);
+
+const ALLOWED_REQUEST_FILES_KEYS = new Set([
+  "genesis_file",
+  "initial_supply_file",
+  "page_files",
+  "final_supply_file",
+]);
+
+const ALLOWED_REQUEST_ARTIFACT_KEYS = new Set([
+  "operation_id",
+  "operation_sequence",
+  "request_timestamp_utc",
+  "method",
+  "commitment",
+  "encoding",
+  "token_program",
+  "lp_mint",
+  "filters",
+  "withContext",
+  "minContextSlot",
+  "limit",
+  "paginationKey",
 ]);
 
 const REJECTED_PAGE_REQUEST_ALIASES = Object.freeze({
@@ -203,7 +256,10 @@ function validateOperationTimestamps(obj, label, fail) {
   let ok = true;
 
   if (reqMs === null) {
-    fail("invalid_timestamp", `${label}.request_timestamp_utc must be a valid calendar UTC ISO-8601 timestamp, got ${String(obj.request_timestamp_utc)}`);
+    fail(
+      "invalid_timestamp",
+      `${label}.request_timestamp_utc must be a valid calendar UTC ISO-8601 timestamp, got ${String(obj.request_timestamp_utc)}`,
+    );
     ok = false;
   } else if (!isInsideApprovedWindow(reqMs)) {
     fail(
@@ -214,7 +270,10 @@ function validateOperationTimestamps(obj, label, fail) {
   }
 
   if (respMs === null) {
-    fail("invalid_timestamp", `${label}.response_timestamp_utc must be a valid calendar UTC ISO-8601 timestamp, got ${String(obj.response_timestamp_utc)}`);
+    fail(
+      "invalid_timestamp",
+      `${label}.response_timestamp_utc must be a valid calendar UTC ISO-8601 timestamp, got ${String(obj.response_timestamp_utc)}`,
+    );
     ok = false;
   } else if (!isInsideApprovedWindow(respMs)) {
     fail(
@@ -369,9 +428,10 @@ export function validateTokenAccountRecord(record, expectedLpMint = EXT01_CONSTA
     return {
       ok: false,
       pubkey,
-      reason: raw.length > EXT01_CONSTANTS.SPL_TOKEN_ACCOUNT_SIZE
-        ? `unsupported_account_data_length:${raw.length}`
-        : `malformed_token_account_layout:${raw.length}`,
+      reason:
+        raw.length > EXT01_CONSTANTS.SPL_TOKEN_ACCOUNT_SIZE
+          ? `unsupported_account_data_length:${raw.length}`
+          : `malformed_token_account_layout:${raw.length}`,
     };
   }
   const mint = encodeBase58(raw.subarray(0, 32));
@@ -388,6 +448,59 @@ export function validateTokenAccountRecord(record, expectedLpMint = EXT01_CONSTA
     return { ok: false, pubkey, reason: `invalid_account_state:${stateByte}` };
   }
   return { ok: true, pubkey, tokenOwner, mint, state, amount };
+}
+
+function validateGenesisOperation(genesis, fail) {
+  // Finding 2: Reject legacy plain-string bypass; require structured genesis operation evidence.
+  if (!genesis || typeof genesis !== "object" || Array.isArray(genesis)) {
+    fail(
+      "invalid_genesis_operation",
+      "bundle.genesis_hash must be a structured getGenesisHash operation object (plain-string genesis_hash is rejected)",
+    );
+    return { ok: false, reqMs: null, respMs: null };
+  }
+  rejectUnknownKeys(genesis, ALLOWED_GENESIS_KEYS, "unapproved_genesis_field", "bundle.genesis_hash", fail);
+
+  // Validate genesis.request metadata
+  const req = genesis.request;
+  if (!req || typeof req !== "object" || Array.isArray(req)) {
+    fail("missing_genesis_request_metadata", "genesis_hash is missing required request metadata object (provider, method)");
+  } else {
+    rejectUnknownKeys(req, ALLOWED_GENESIS_REQUEST_KEYS, "unapproved_genesis_request_field", "genesis_hash.request", fail);
+    if (req.provider !== EXT01_CONSTANTS.PROVIDER) {
+      fail("genesis_request_config_mismatch", `genesis_hash.request.provider must be ${EXT01_CONSTANTS.PROVIDER}, got ${String(req.provider)}`);
+    }
+    if (req.method !== EXT01_CONSTANTS.GENESIS_METHOD) {
+      fail(
+        "genesis_request_config_mismatch",
+        `genesis_hash.request.method must be ${EXT01_CONSTANTS.GENESIS_METHOD}, got ${String(req.method)}`,
+      );
+    }
+  }
+
+  if (genesis.timeout === true) {
+    fail("genesis_timeout", "genesis_hash operation timed out");
+  }
+  if (typeof genesis.httpStatus !== "number" || !Number.isInteger(genesis.httpStatus)) {
+    fail(
+      "genesis_missing_or_invalid_http_status",
+      `genesis_hash must have explicit numeric httpStatus === 200, got ${typeof genesis.httpStatus === "string" ? JSON.stringify(genesis.httpStatus) : String(genesis.httpStatus)}`,
+    );
+  } else if (genesis.httpStatus !== 200) {
+    fail("genesis_http_error", `genesis_hash returned non-200 HTTP status ${genesis.httpStatus}`);
+  }
+  if (genesis.error !== undefined && genesis.error !== null) {
+    fail("genesis_rpc_error", "genesis_hash returned an RPC error");
+  }
+  if (genesis.result !== EXT01_CONSTANTS.MAINNET_GENESIS_HASH) {
+    fail(
+      "cluster_mismatch",
+      `Expected Mainnet-Beta genesis ${EXT01_CONSTANTS.MAINNET_GENESIS_HASH}, got ${String(genesis.result)}`,
+    );
+  }
+
+  const ts = validateOperationTimestamps(genesis, "genesis_hash", fail);
+  return { ok: ts.ok && genesis.httpStatus === 200 && genesis.result === EXT01_CONSTANTS.MAINNET_GENESIS_HASH, ...ts };
 }
 
 function validateSupplyResponse(resp, label, minSlot = null) {
@@ -462,7 +575,7 @@ function validateSupplyRequestEvidence(req, label, requiredMinContextSlot, fail)
  * Every page must supply a complete canonical request object proving the approved
  * parameters, pinned base64 encoding, and exact cursor continuity from the preceding page.
  */
-function validatePageRequestEvidence(req, pageNum, anchorSlot, expectedInputCursor, fail) {
+function validatePageRequestEvidence(req, pageNum, anchorSlot, expectedInputCursor, targetLimit, fail) {
   if (!req || typeof req !== "object" || Array.isArray(req)) {
     fail("missing_page_request_metadata", `Page ${pageNum} is missing required request metadata object`);
     return;
@@ -503,8 +616,8 @@ function validatePageRequestEvidence(req, pageNum, anchorSlot, expectedInputCurs
   if (!isApprovedMintFilterList(req.filters)) {
     fail("page_request_config_mismatch", `Page ${pageNum} request filters must be exact LP mint memcmp at offset 0 with no dataSize filter`);
   }
-  if (!Number.isInteger(req.limit) || req.limit !== EXT01_CONSTANTS.FROZEN_LIMIT) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request limit must be ${EXT01_CONSTANTS.FROZEN_LIMIT}, got ${String(req.limit)}`);
+  if (!Number.isInteger(req.limit) || req.limit !== targetLimit) {
+    fail("page_request_config_mismatch", `Page ${pageNum} request limit must be ${targetLimit}, got ${String(req.limit)}`);
   }
   if (!Number.isSafeInteger(req.minContextSlot) || req.minContextSlot < 0) {
     fail("page_request_config_mismatch", `Page ${pageNum} request minContextSlot must be a non-negative integer, got ${String(req.minContextSlot)}`);
@@ -541,53 +654,217 @@ function stableCanonicalJson(value) {
   return `{${keys.map((k) => `${JSON.stringify(k)}:${stableCanonicalJson(value[k])}`).join(",")}}`;
 }
 
+/**
+ * Strictly resolve a canonical relative path inside evidenceRootReal.
+ * Rejects absolute paths, backslashes, `..`, `./`, non-canonical paths, and symlinks
+ * anywhere along the directory chain or at the target file.
+ */
 function resolveSafeEvidencePath(evidenceRootReal, relPath) {
   if (typeof relPath !== "string" || relPath.trim() === "" || isAbsolute(relPath)) {
     return null;
   }
-  const norm = normalize(relPath).replace(/\\/g, "/");
-  if (norm === "." || norm === ".." || norm.startsWith("../") || norm.includes("/../")) {
+  if (relPath.includes("\\") || relPath.startsWith("./") || relPath.endsWith("/") || relPath.includes("//")) {
     return null;
   }
-  const candidate = resolve(evidenceRootReal, norm);
-  const rel = relative(evidenceRootReal, candidate);
-  if (rel.startsWith("..") || isAbsolute(rel)) {
+  const norm = normalize(relPath).replace(/\\/g, "/");
+  if (norm !== relPath || norm === "." || norm === ".." || norm.startsWith("../") || norm.includes("/../")) {
     return null;
+  }
+  const segments = norm.split("/");
+  let current = evidenceRootReal;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (!seg || seg === "." || seg === "..") return null;
+    current = resolve(current, seg);
+    let lst;
+    try {
+      lst = lstatSync(current);
+    } catch {
+      return null;
+    }
+    if (lst.isSymbolicLink()) return null;
+    if (i < segments.length - 1) {
+      if (!lst.isDirectory()) return null;
+    } else {
+      if (!lst.isFile()) return null;
+    }
   }
   try {
-    const lst = lstatSync(candidate);
-    if (lst.isSymbolicLink() || !lst.isFile()) return null;
-    const real = realpathSync(candidate);
-    const realRel = relative(evidenceRootReal, real);
-    if (realRel.startsWith("..") || isAbsolute(realRel)) return null;
+    const real = realpathSync(current);
+    const realRel = relative(evidenceRootReal, real).replace(/\\/g, "/");
+    if (realRel !== norm || realRel.startsWith("..") || isAbsolute(realRel)) return null;
     return { absPath: real, relPath: norm };
   } catch {
     return null;
   }
 }
 
-function validateEvidenceBinding(bundle, evidenceDir, fail) {
+/**
+ * Resolve an external CLI `--input` path into a canonical relative path inside evidenceRootReal,
+ * rejecting any symlink component or escape outside evidenceRootReal.
+ */
+function resolveSafeInputPathWithinEvidenceDir(evidenceRootReal, inputPath) {
+  if (typeof inputPath !== "string" || inputPath.trim() === "") return null;
+  let absInput;
+  try {
+    absInput = resolve(inputPath);
+    const lst = lstatSync(absInput);
+    if (lst.isSymbolicLink() || !lst.isFile()) return null;
+    const realInput = realpathSync(absInput);
+    const rel = relative(evidenceRootReal, realInput).replace(/\\/g, "/");
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
+    // Re-validate via segment-by-segment symlink-free resolution from evidenceRootReal
+    const safe = resolveSafeEvidencePath(evidenceRootReal, rel);
+    if (!safe || safe.absPath !== realInput) return null;
+    // Ensure the raw inputPath itself did not traverse a symlinked parent dir that differs from realInput
+    const expectedFull = evidenceRootReal + sep + rel.split("/").join(sep);
+    if (realInput !== expectedFull) return null;
+    return safe;
+  } catch {
+    return null;
+  }
+}
+
+function validateSingleRequestArtifact({
+  artifact,
+  rawText,
+  relPath,
+  expectedOpLabel,
+  expectedSequence,
+  expectedTimestamp,
+  expectedMethod,
+  expectedRequestObj,
+  seenOpIds,
+  fail,
+}) {
+  if (REQUEST_ARTIFACT_SECRET_RE.test(rawText)) {
+    fail(
+      "unsafe_request_artifact_secret",
+      `Request artifact "${relPath}" (${expectedOpLabel}) contains a prohibited URL, API key, or credential pattern`,
+    );
+    return;
+  }
+  if (!artifact || typeof artifact !== "object" || Array.isArray(artifact)) {
+    fail("malformed_request_artifact", `Request artifact "${relPath}" (${expectedOpLabel}) must be a JSON object`);
+    return;
+  }
+  rejectUnknownKeys(
+    artifact,
+    ALLOWED_REQUEST_ARTIFACT_KEYS,
+    "unapproved_request_artifact_field",
+    `request artifact ${relPath}`,
+    fail,
+  );
+
+  if (typeof artifact.operation_id !== "string" || artifact.operation_id.trim() === "") {
+    fail("malformed_request_artifact", `Request artifact "${relPath}" (${expectedOpLabel}) must have a non-empty operation_id`);
+  } else if (seenOpIds.has(artifact.operation_id)) {
+    fail(
+      "duplicate_request_operation_id",
+      `Request artifact "${relPath}" duplicates operation_id "${artifact.operation_id}"`,
+    );
+  } else {
+    seenOpIds.add(artifact.operation_id);
+  }
+
+  if (!Number.isInteger(artifact.operation_sequence) || artifact.operation_sequence !== expectedSequence) {
+    fail(
+      "invalid_request_operation_sequence",
+      `Request artifact "${relPath}" (${expectedOpLabel}) operation_sequence must be ${expectedSequence}, got ${String(artifact.operation_sequence)}`,
+    );
+  }
+
+  if (artifact.request_timestamp_utc !== expectedTimestamp) {
+    fail(
+      "request_artifact_mismatch",
+      `Request artifact "${relPath}" (${expectedOpLabel}) request_timestamp_utc (${String(artifact.request_timestamp_utc)}) !== bundle (${String(expectedTimestamp)})`,
+    );
+  }
+
+  if (artifact.method !== expectedMethod) {
+    fail(
+      "request_artifact_mismatch",
+      `Request artifact "${relPath}" (${expectedOpLabel}) method (${String(artifact.method)}) !== ${expectedMethod}`,
+    );
+  }
+
+  if (!expectedRequestObj || typeof expectedRequestObj !== "object") {
+    return;
+  }
+
+  if (expectedMethod === EXT01_CONSTANTS.SUPPLY_METHOD) {
+    if (artifact.commitment !== expectedRequestObj.commitment) {
+      fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) commitment mismatch`);
+    }
+    if (artifact.lp_mint !== expectedRequestObj.lp_mint) {
+      fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) lp_mint mismatch`);
+    }
+    if (expectedRequestObj.minContextSlot !== undefined && artifact.minContextSlot !== expectedRequestObj.minContextSlot) {
+      fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) minContextSlot mismatch`);
+    }
+  } else if (expectedMethod === EXT01_CONSTANTS.METHOD) {
+    if (artifact.commitment !== expectedRequestObj.commitment) {
+      fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) commitment mismatch`);
+    }
+    if (artifact.encoding !== expectedRequestObj.encoding) {
+      fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) encoding mismatch`);
+    }
+    if (artifact.token_program !== expectedRequestObj.token_program) {
+      fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) token_program mismatch`);
+    }
+    if (artifact.lp_mint !== expectedRequestObj.lp_mint) {
+      fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) lp_mint mismatch`);
+    }
+    if (stableCanonicalJson(artifact.filters) !== stableCanonicalJson(expectedRequestObj.filters)) {
+      fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) filters mismatch`);
+    }
+    if (artifact.limit !== expectedRequestObj.limit) {
+      fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) limit mismatch`);
+    }
+    if (artifact.withContext !== expectedRequestObj.withContext) {
+      fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) withContext mismatch`);
+    }
+    if (artifact.minContextSlot !== expectedRequestObj.minContextSlot) {
+      fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) minContextSlot mismatch`);
+    }
+    const expectedCursor = expectedRequestObj.paginationKey ?? null;
+    const actualCursor = artifact.paginationKey ?? null;
+    if (actualCursor !== expectedCursor) {
+      fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) paginationKey mismatch`);
+    }
+  }
+}
+
+function validateEvidenceBinding(bundle, evidenceDir, opts, fail) {
+  const failedResult = (verifiedFiles = 0) => ({
+    status: "VERIFICATION_FAILED",
+    fileIntegrityVerified: false,
+    responseConsistencyVerified: false,
+    requestArtifactBinding: "FAILED",
+    verifiedFiles,
+  });
+
   if (typeof evidenceDir !== "string" || evidenceDir.trim() === "") {
     fail("invalid_evidence_dir", "evidenceDir must be a non-empty directory path");
-    return { status: "VERIFICATION_FAILED", verified: false, verifiedFiles: 0 };
+    return failedResult(0);
   }
   let rootReal;
   try {
     const st = statSync(evidenceDir);
     if (!st.isDirectory()) {
       fail("invalid_evidence_dir", "evidenceDir is not a directory");
-      return { status: "VERIFICATION_FAILED", verified: false, verifiedFiles: 0 };
+      return failedResult(0);
     }
     rootReal = realpathSync(evidenceDir);
   } catch {
     fail("invalid_evidence_dir", "evidenceDir does not exist or is unreadable");
-    return { status: "VERIFICATION_FAILED", verified: false, verifiedFiles: 0 };
+    return failedResult(0);
   }
 
   const binding = bundle.evidence_binding;
   if (!binding || typeof binding !== "object" || Array.isArray(binding)) {
     fail("missing_evidence_binding", "bundle.evidence_binding is required when verifying against --evidence-dir");
-    return { status: "VERIFICATION_FAILED", verified: false, verifiedFiles: 0 };
+    return failedResult(0);
   }
   rejectUnknownKeys(binding, ALLOWED_EVIDENCE_BINDING_KEYS, "unapproved_evidence_binding_field", "bundle.evidence_binding", fail);
 
@@ -595,7 +872,7 @@ function validateEvidenceBinding(bundle, evidenceDir, fail) {
   const sumsResolved = resolveSafeEvidencePath(rootReal, sumsRel);
   if (!sumsResolved) {
     fail("missing_sha256sums", `SHA256SUMS file "${String(sumsRel)}" is missing, invalid, or outside evidenceDir`);
-    return { status: "VERIFICATION_FAILED", verified: false, verifiedFiles: 0 };
+    return failedResult(0);
   }
 
   const shaMap = new Map();
@@ -604,13 +881,13 @@ function validateEvidenceBinding(bundle, evidenceDir, fail) {
     sumsRaw = readFileSync(sumsResolved.absPath, "utf8");
   } catch {
     fail("invalid_sha256sums", "Failed to read SHA256SUMS file");
-    return { status: "VERIFICATION_FAILED", verified: false, verifiedFiles: 0 };
+    return failedResult(0);
   }
 
   const lines = sumsRaw.split(/\r?\n/).filter((l) => l.length > 0);
   if (lines.length === 0) {
     fail("invalid_sha256sums", "SHA256SUMS file is empty");
-    return { status: "VERIFICATION_FAILED", verified: false, verifiedFiles: 0 };
+    return failedResult(0);
   }
   for (const line of lines) {
     const m = SHA256_LINE_RE.exec(line);
@@ -619,19 +896,34 @@ function validateEvidenceBinding(bundle, evidenceDir, fail) {
       continue;
     }
     const digest = m[1];
-    const rel = normalize(m[2]).replace(/\\/g, "/");
-    if (rel === sumsResolved.relPath) {
+    const rawRel = m[2];
+    const norm = normalize(rawRel).replace(/\\/g, "/");
+    if (
+      rawRel !== norm ||
+      isAbsolute(rawRel) ||
+      rawRel.includes("\\") ||
+      rawRel.startsWith("./") ||
+      norm === "." ||
+      norm === ".." ||
+      norm.startsWith("../") ||
+      norm.includes("/../")
+    ) {
+      fail("invalid_sha256sums", `Unsafe or non-canonical path in SHA256SUMS: ${rawRel}`);
+      continue;
+    }
+    if (norm === sumsResolved.relPath) {
       fail("invalid_sha256sums", "SHA256SUMS must not hash itself");
       continue;
     }
-    if (shaMap.has(rel)) {
-      fail("invalid_sha256sums", `Duplicate SHA256SUMS entry for ${rel}`);
+    if (shaMap.has(norm)) {
+      fail("invalid_sha256sums", `Duplicate SHA256SUMS entry for ${norm}`);
       continue;
     }
-    shaMap.set(rel, digest);
+    shaMap.set(norm, digest);
   }
 
-  // Verify every file listed in SHA256SUMS exists and matches its SHA-256 digest
+  // Verify every file listed in SHA256SUMS exists safely inside evidenceDir and matches its SHA-256 digest
+  const verifiedDigestMap = new Map();
   let verifiedFiles = 0;
   for (const [rel, expectedDigest] of shaMap.entries()) {
     const resolved = resolveSafeEvidencePath(rootReal, rel);
@@ -639,50 +931,114 @@ function validateEvidenceBinding(bundle, evidenceDir, fail) {
       fail("missing_evidence_file", `Evidence file listed in SHA256SUMS is missing or unsafe: ${rel}`);
       continue;
     }
-    const actualDigest = createHash("sha256").update(readFileSync(resolved.absPath)).digest("hex");
+    const fileBytes = readFileSync(resolved.absPath);
+    const actualDigest = createHash("sha256").update(fileBytes).digest("hex");
     if (actualDigest !== expectedDigest) {
       fail("sha256_mismatch", `SHA-256 digest mismatch for ${rel}`);
       continue;
     }
+    verifiedDigestMap.set(rel, actualDigest);
     verifiedFiles++;
   }
 
-  const readAndBindJson = (relPath, label) => {
+  // Finding 1: Require exact input bundle to be inside evidenceDir, covered by SHA256SUMS,
+  // digest-verified, and identical to the parsed bundle content.
+  const bundleRelFromBinding = binding.bundle_file;
+  const bundleResolved = resolveSafeEvidencePath(rootReal, bundleRelFromBinding);
+  if (!bundleResolved) {
+    fail(
+      "missing_bundle_file_binding",
+      `evidence_binding.bundle_file "${String(bundleRelFromBinding)}" is missing, invalid, symlinked, or outside evidenceDir`,
+    );
+  } else {
+    if (opts.inputPath !== undefined) {
+      const safeInput = resolveSafeInputPathWithinEvidenceDir(rootReal, opts.inputPath);
+      if (!safeInput) {
+        fail(
+          "unsafe_input_bundle_path",
+          `--input path "${String(opts.inputPath)}" does not resolve unambiguously to a regular non-symlink file inside evidenceDir`,
+        );
+      } else if (safeInput.relPath !== bundleResolved.relPath) {
+        fail(
+          "input_bundle_path_mismatch",
+          `--input path resolves to "${safeInput.relPath}" but evidence_binding.bundle_file is "${bundleResolved.relPath}"`,
+        );
+      }
+    }
+    if (!shaMap.has(bundleResolved.relPath)) {
+      fail(
+        "missing_bundle_sha256_entry",
+        `Input bundle "${bundleResolved.relPath}" is not covered by SHA256SUMS`,
+      );
+    } else if (verifiedDigestMap.has(bundleResolved.relPath)) {
+      const diskBytes = readFileSync(bundleResolved.absPath);
+      if (opts.inputRawBytes instanceof Uint8Array) {
+        const parsedDigest = createHash("sha256").update(opts.inputRawBytes).digest("hex");
+        const diskDigest = verifiedDigestMap.get(bundleResolved.relPath);
+        if (parsedDigest !== diskDigest) {
+          fail(
+            "input_bundle_content_mismatch",
+            `Parsed --input bytes digest does not match SHA256SUMS-verified "${bundleResolved.relPath}"`,
+          );
+        }
+      }
+      try {
+        const diskBundle = JSON.parse(diskBytes.toString("utf8"));
+        if (stableCanonicalJson(diskBundle) !== stableCanonicalJson(bundle)) {
+          fail(
+            "input_bundle_content_mismatch",
+            `Parsed bundle content does not match SHA256SUMS-verified "${bundleResolved.relPath}"`,
+          );
+        }
+      } catch {
+        fail("malformed_evidence_json", `Input bundle "${bundleResolved.relPath}" is not valid JSON`);
+      }
+    }
+  }
+
+  const boundPaths = new Set();
+  if (bundleResolved) boundPaths.add(bundleResolved.relPath);
+
+  const readAndBindJson = (relPath, label, { allowDuplicatePath = false } = {}) => {
     const resolved = resolveSafeEvidencePath(rootReal, relPath);
     if (!resolved) {
       fail("missing_evidence_file", `${label} file "${String(relPath)}" is missing or unsafe`);
       return null;
     }
+    if (!allowDuplicatePath && boundPaths.has(resolved.relPath)) {
+      fail("duplicate_bound_evidence_file", `${label} reuses already-bound file "${resolved.relPath}"`);
+    }
+    boundPaths.add(resolved.relPath);
     if (!shaMap.has(resolved.relPath)) {
       fail("missing_sha256_entry", `${label} file "${resolved.relPath}" is not covered by SHA256SUMS`);
     }
     try {
-      return JSON.parse(readFileSync(resolved.absPath, "utf8"));
+      const rawText = readFileSync(resolved.absPath, "utf8");
+      return { parsed: JSON.parse(rawText), rawText, relPath: resolved.relPath };
     } catch {
       fail("malformed_evidence_json", `${label} file "${resolved.relPath}" is not valid JSON`);
       return null;
     }
   };
 
-  // Bind genesis_hash
+  // Bind genesis_hash raw response
   const genesisRaw = readAndBindJson(binding.genesis_file, "genesis_file");
-  if (genesisRaw !== null) {
-    const expectedGenesis = typeof bundle.genesis_hash === "string" ? bundle.genesis_hash : bundle.genesis_hash?.result;
-    const rawGenesis = typeof genesisRaw === "string" ? genesisRaw : genesisRaw?.result;
-    if (rawGenesis !== expectedGenesis) {
-      fail("evidence_payload_mismatch", "genesis_file payload does not match bundle.genesis_hash");
+  if (genesisRaw !== null && bundle.genesis_hash && typeof bundle.genesis_hash === "object") {
+    const rawResult = genesisRaw.parsed && typeof genesisRaw.parsed === "object" ? genesisRaw.parsed.result : undefined;
+    if (rawResult !== bundle.genesis_hash.result) {
+      fail("evidence_payload_mismatch", "genesis_file result does not match bundle.genesis_hash.result");
     }
   }
 
-  // Bind initial_supply
+  // Bind initial_supply raw response
   const initRaw = readAndBindJson(binding.initial_supply_file, "initial_supply_file");
   if (initRaw !== null && bundle.initial_supply && typeof bundle.initial_supply === "object") {
-    if (stableCanonicalJson(initRaw.result) !== stableCanonicalJson(bundle.initial_supply.result)) {
+    if (stableCanonicalJson(initRaw.parsed?.result) !== stableCanonicalJson(bundle.initial_supply.result)) {
       fail("evidence_payload_mismatch", "initial_supply_file result does not match bundle.initial_supply.result");
     }
   }
 
-  // Bind every page
+  // Bind every page raw response
   const pages = Array.isArray(bundle.pages) ? bundle.pages : [];
   if (!Array.isArray(binding.page_files) || binding.page_files.length !== pages.length) {
     fail(
@@ -693,29 +1049,153 @@ function validateEvidenceBinding(bundle, evidenceDir, fail) {
     for (let i = 0; i < pages.length; i++) {
       const pageRaw = readAndBindJson(binding.page_files[i], `page_files[${i}]`);
       if (pageRaw !== null && pages[i] && typeof pages[i] === "object") {
-        if (stableCanonicalJson(pageRaw.result) !== stableCanonicalJson(pages[i].result)) {
+        if (stableCanonicalJson(pageRaw.parsed?.result) !== stableCanonicalJson(pages[i].result)) {
           fail("evidence_payload_mismatch", `page_files[${i}] result does not match bundle.pages[${i}].result`);
         }
       }
     }
   }
 
-  // Bind final_supply
+  // Bind final_supply raw response
   const finalRaw = readAndBindJson(binding.final_supply_file, "final_supply_file");
   if (finalRaw !== null && bundle.final_supply && typeof bundle.final_supply === "object") {
-    if (stableCanonicalJson(finalRaw.result) !== stableCanonicalJson(bundle.final_supply.result)) {
+    if (stableCanonicalJson(finalRaw.parsed?.result) !== stableCanonicalJson(bundle.final_supply.result)) {
       fail("evidence_payload_mismatch", "final_supply_file result does not match bundle.final_supply.result");
     }
   }
 
-  return { status: "VERIFIED_AGAINST_RAW_EVIDENCE", verified: true, verifiedFiles };
+  // Finding 6: Sanitized request artifact binding vs. operator-recorded-only mode
+  const captureMode = binding.request_capture_mode;
+  if (
+    captureMode !== undefined &&
+    captureMode !== "CAPTURED_SANITIZED_ARTIFACTS" &&
+    captureMode !== "OPERATOR_RECORDED_ONLY"
+  ) {
+    fail(
+      "invalid_request_capture_mode",
+      `evidence_binding.request_capture_mode must be "CAPTURED_SANITIZED_ARTIFACTS" or "OPERATOR_RECORDED_ONLY", got ${String(captureMode)}`,
+    );
+  }
+
+  let requestArtifactBinding = "OPERATOR_RECORDED_NOT_INDEPENDENTLY_AUTHENTICATED";
+  const hasRequestFiles = binding.request_files !== undefined && binding.request_files !== null;
+
+  if (captureMode === "OPERATOR_RECORDED_ONLY" && hasRequestFiles) {
+    fail(
+      "conflicting_request_capture_mode",
+      "evidence_binding.request_capture_mode is OPERATOR_RECORDED_ONLY but request_files was supplied",
+    );
+  } else if (captureMode === "CAPTURED_SANITIZED_ARTIFACTS" && !hasRequestFiles) {
+    fail(
+      "missing_request_artifact",
+      "evidence_binding.request_capture_mode is CAPTURED_SANITIZED_ARTIFACTS but request_files is missing",
+    );
+  } else if (hasRequestFiles) {
+    const rf = binding.request_files;
+    if (typeof rf !== "object" || Array.isArray(rf)) {
+      fail("invalid_request_artifact_binding", "evidence_binding.request_files must be an object");
+      requestArtifactBinding = "FAILED";
+    } else {
+      rejectUnknownKeys(rf, ALLOWED_REQUEST_FILES_KEYS, "unapproved_request_files_field", "bundle.evidence_binding.request_files", fail);
+      const seenOpIds = new Set();
+      let seq = 1;
+
+      const genReq = readAndBindJson(rf.genesis_file, "request_files.genesis_file");
+      if (genReq !== null) {
+        validateSingleRequestArtifact({
+          artifact: genReq.parsed,
+          rawText: genReq.rawText,
+          relPath: genReq.relPath,
+          expectedOpLabel: "genesis_hash",
+          expectedSequence: seq,
+          expectedTimestamp: bundle.genesis_hash?.request_timestamp_utc,
+          expectedMethod: EXT01_CONSTANTS.GENESIS_METHOD,
+          expectedRequestObj: bundle.genesis_hash?.request,
+          seenOpIds,
+          fail,
+        });
+      }
+      seq++;
+
+      const initReq = readAndBindJson(rf.initial_supply_file, "request_files.initial_supply_file");
+      if (initReq !== null) {
+        validateSingleRequestArtifact({
+          artifact: initReq.parsed,
+          rawText: initReq.rawText,
+          relPath: initReq.relPath,
+          expectedOpLabel: "initial_supply",
+          expectedSequence: seq,
+          expectedTimestamp: bundle.initial_supply?.request_timestamp_utc,
+          expectedMethod: EXT01_CONSTANTS.SUPPLY_METHOD,
+          expectedRequestObj: bundle.initial_supply?.request,
+          seenOpIds,
+          fail,
+        });
+      }
+      seq++;
+
+      if (!Array.isArray(rf.page_files) || rf.page_files.length !== pages.length) {
+        fail(
+          "missing_request_artifact",
+          `evidence_binding.request_files.page_files length (${Array.isArray(rf.page_files) ? rf.page_files.length : "non-array"}) must equal bundle.pages.length (${pages.length})`,
+        );
+      } else {
+        for (let i = 0; i < pages.length; i++) {
+          const pageReq = readAndBindJson(rf.page_files[i], `request_files.page_files[${i}]`);
+          if (pageReq !== null) {
+            validateSingleRequestArtifact({
+              artifact: pageReq.parsed,
+              rawText: pageReq.rawText,
+              relPath: pageReq.relPath,
+              expectedOpLabel: `pages[${i}]`,
+              expectedSequence: seq,
+              expectedTimestamp: pages[i]?.request_timestamp_utc,
+              expectedMethod: EXT01_CONSTANTS.METHOD,
+              expectedRequestObj: pages[i]?.request,
+              seenOpIds,
+              fail,
+            });
+          }
+          seq++;
+        }
+      }
+
+      const finalReq = readAndBindJson(rf.final_supply_file, "request_files.final_supply_file");
+      if (finalReq !== null) {
+        validateSingleRequestArtifact({
+          artifact: finalReq.parsed,
+          rawText: finalReq.rawText,
+          relPath: finalReq.relPath,
+          expectedOpLabel: "final_supply",
+          expectedSequence: seq,
+          expectedTimestamp: bundle.final_supply?.request_timestamp_utc,
+          expectedMethod: EXT01_CONSTANTS.SUPPLY_METHOD,
+          expectedRequestObj: bundle.final_supply?.request,
+          seenOpIds,
+          fail,
+        });
+      }
+
+      requestArtifactBinding = "VERIFIED_AGAINST_CAPTURED_REQUEST_ARTIFACTS";
+    }
+  }
+
+  return {
+    status: hasRequestFiles
+      ? "VERIFIED_AGAINST_SUPPLIED_MANIFEST"
+      : "VERIFIED_RESPONSE_FILES_ONLY_REQUESTS_OPERATOR_RECORDED",
+    fileIntegrityVerified: true,
+    responseConsistencyVerified: true,
+    requestArtifactBinding,
+    verifiedFiles,
+  };
 }
 
 /**
  * Validate a complete EXT-01 run bundle offline.
  * Returns a deterministic classification:
  *   - "PARTIALLY VERIFIED" (maximum possible ceiling for EXT-01)
- *   - "BLOCKED" (any failure, anomaly, incomplete pagination, or mismatch)
+ *   - "BLOCKED" (any failure, anomaly, missing owner approval, incomplete pagination, or mismatch)
  */
 export function validateExt01Bundle(bundle, opts = {}) {
   const failures = [];
@@ -731,39 +1211,66 @@ export function validateExt01Bundle(bundle, opts = {}) {
     };
   }
 
-  // 0. Caller option bounds — never permit overriding frozen limits (1000 / 20)
+  // Resolve governance approval policies for Finding 3 (pagination limits) and Finding 5 (Helius hostname).
+  // In default operational / CLI mode, both remain unapproved and fail closed.
+  const limitsPolicy =
+    opts.approvedPaginationLimits &&
+    typeof opts.approvedPaginationLimits === "object" &&
+    typeof opts.approvedPaginationLimits.approval_ref === "string" &&
+    opts.approvedPaginationLimits.approval_ref.trim() !== "" &&
+    Number.isInteger(opts.approvedPaginationLimits.limit) &&
+    opts.approvedPaginationLimits.limit >= 1 &&
+    Number.isInteger(opts.approvedPaginationLimits.max_pages) &&
+    opts.approvedPaginationLimits.max_pages >= 1
+      ? opts.approvedPaginationLimits
+      : null;
+
+  const targetLimit = limitsPolicy ? limitsPolicy.limit : EXT01_CONSTANTS.PROPOSED_LIMIT;
+  const targetMaxPages = limitsPolicy ? limitsPolicy.max_pages : EXT01_CONSTANTS.PROPOSED_MAX_PAGES;
+
+  const hostnamePolicy =
+    opts.approvedProviderHostname &&
+    typeof opts.approvedProviderHostname === "object" &&
+    typeof opts.approvedProviderHostname.approval_ref === "string" &&
+    opts.approvedProviderHostname.approval_ref.trim() !== "" &&
+    typeof opts.approvedProviderHostname.hostname === "string" &&
+    BARE_HOSTNAME_RE.test(opts.approvedProviderHostname.hostname)
+      ? opts.approvedProviderHostname
+      : null;
+
+  // 0. Caller option bounds — never permit overriding active pagination limits
   if (opts.maxPages !== undefined) {
     if (!Number.isInteger(opts.maxPages) || opts.maxPages < 1) {
-      fail("caller_max_pages_override_rejected", `Caller maxPages must equal frozen cap ${EXT01_CONSTANTS.FROZEN_MAX_PAGES}, got ${String(opts.maxPages)}`);
-    } else if (opts.maxPages > EXT01_CONSTANTS.FROZEN_MAX_PAGES) {
+      fail("caller_max_pages_override_rejected", `Caller maxPages must equal ${targetMaxPages}, got ${String(opts.maxPages)}`);
+    } else if (opts.maxPages > targetMaxPages) {
       fail(
-        "caller_max_pages_exceeds_frozen_cap",
-        `Caller maxPages ${opts.maxPages} exceeds frozen cap ${EXT01_CONSTANTS.FROZEN_MAX_PAGES}`,
+        "caller_max_pages_exceeds_cap",
+        `Caller maxPages ${opts.maxPages} exceeds configured cap ${targetMaxPages}`,
       );
-    } else if (opts.maxPages !== EXT01_CONSTANTS.FROZEN_MAX_PAGES) {
+    } else if (opts.maxPages !== targetMaxPages) {
       fail(
         "caller_max_pages_override_rejected",
-        `Caller maxPages ${opts.maxPages} cannot alter frozen cap ${EXT01_CONSTANTS.FROZEN_MAX_PAGES}`,
+        `Caller maxPages ${opts.maxPages} cannot alter configured cap ${targetMaxPages}`,
       );
     }
   }
   if (opts.limit !== undefined) {
     if (!Number.isInteger(opts.limit) || opts.limit < 1) {
-      fail("caller_limit_override_rejected", `Caller limit must equal frozen limit ${EXT01_CONSTANTS.FROZEN_LIMIT}, got ${String(opts.limit)}`);
-    } else if (opts.limit > EXT01_CONSTANTS.FROZEN_LIMIT) {
+      fail("caller_limit_override_rejected", `Caller limit must equal ${targetLimit}, got ${String(opts.limit)}`);
+    } else if (opts.limit > targetLimit) {
       fail(
-        "caller_limit_exceeds_frozen_cap",
-        `Caller limit ${opts.limit} exceeds frozen limit ${EXT01_CONSTANTS.FROZEN_LIMIT}`,
+        "caller_limit_exceeds_cap",
+        `Caller limit ${opts.limit} exceeds configured limit ${targetLimit}`,
       );
-    } else if (opts.limit !== EXT01_CONSTANTS.FROZEN_LIMIT) {
+    } else if (opts.limit !== targetLimit) {
       fail(
         "caller_limit_override_rejected",
-        `Caller limit ${opts.limit} cannot alter frozen limit ${EXT01_CONSTANTS.FROZEN_LIMIT}`,
+        `Caller limit ${opts.limit} cannot alter configured limit ${targetLimit}`,
       );
     }
   }
 
-  // 1. Authorization, Operator, Execution Environment & Cluster Identity Gate
+  // 1. Authorization, Operator, Execution Environment & Structured Cluster Identity Gate
   if (bundle.authorization_id !== EXT01_CONSTANTS.AUTH_ID) {
     fail("invalid_authorization_id", `Expected authorization_id ${EXT01_CONSTANTS.AUTH_ID}, got ${String(bundle.authorization_id)}`);
   }
@@ -777,19 +1284,11 @@ export function validateExt01Bundle(bundle, opts = {}) {
     );
   }
 
-  // Cluster identity gate (Mainnet-Beta genesis hash — distinct from provider identity)
-  const genesis = bundle.genesis_hash;
-  if (genesis && typeof genesis === "object" && !Array.isArray(genesis)) {
-    if (typeof genesis.httpStatus !== "number" || !Number.isInteger(genesis.httpStatus) || genesis.httpStatus !== 200) {
-      fail("genesis_http_error", `genesis_hash object must have explicit httpStatus === 200, got ${String(genesis.httpStatus)}`);
-    }
-  }
-  const genesisVal = typeof genesis === "string" ? genesis : genesis?.result;
-  if (genesisVal !== EXT01_CONSTANTS.MAINNET_GENESIS_HASH) {
-    fail("cluster_mismatch", `Expected Mainnet-Beta genesis ${EXT01_CONSTANTS.MAINNET_GENESIS_HASH}, got ${String(genesisVal)}`);
-  }
+  // Finding 2: Structured Mainnet-Beta genesis operation (cluster identity only; distinct from provider identity)
+  const genesisCheck = validateGenesisOperation(bundle.genesis_hash, fail);
 
-  // Safe Provider Identity Gate (distinct from cluster genesis hash; no URLs or secrets permitted)
+  // Finding 5: Safe Provider Identity Gate (distinct from cluster genesis hash; fail closed without owner hostname approval)
+  let providerHostnameApprovalStatus = EXT01_CONSTANTS.PROVIDER_HOSTNAME_APPROVAL_STATUS;
   const pid = bundle.provider_identity;
   if (!pid || typeof pid !== "object" || Array.isArray(pid)) {
     fail("missing_provider_identity", "bundle.provider_identity is required (provider, endpoint_secret_ref, classification_method, endpoint_hostname)");
@@ -811,18 +1310,39 @@ export function validateExt01Bundle(bundle, opts = {}) {
       );
     }
     if (typeof pid.endpoint_hostname !== "string" || pid.endpoint_hostname.trim() === "") {
-      fail("invalid_provider_identity", "provider_identity.endpoint_hostname must be a non-empty allowlisted Helius hostname");
+      fail("invalid_provider_identity", "provider_identity.endpoint_hostname must be a non-empty bare lowercase hostname");
     } else if (SECRET_OR_URL_RE.test(pid.endpoint_hostname) || !BARE_HOSTNAME_RE.test(pid.endpoint_hostname)) {
-      fail("unsafe_endpoint_value", "provider_identity.endpoint_hostname must be a bare lowercase hostname with no URL scheme, path, query, or credentials");
-    } else if (!EXT01_CONSTANTS.ALLOWED_HELIUS_HOSTNAMES.includes(pid.endpoint_hostname)) {
       fail(
-        "unapproved_provider_hostname",
-        `provider_identity.endpoint_hostname "${pid.endpoint_hostname}" is not in approved Helius allowlist (${EXT01_CONSTANTS.ALLOWED_HELIUS_HOSTNAMES.join(", ")})`,
+        "unsafe_endpoint_value",
+        "provider_identity.endpoint_hostname must be a bare lowercase hostname with no URL scheme, port, path, query, or credentials",
       );
+    } else if (!hostnamePolicy) {
+      fail(
+        "provider_hostname_approval_missing",
+        "No source-backed owner approval exists for the Helius endpoint hostname; explicit owner confirmation of the exact hostname is required",
+      );
+    } else {
+      if (typeof pid.hostname_approval_ref !== "string" || pid.hostname_approval_ref.trim() === "") {
+        fail("missing_provider_hostname_approval_ref", "provider_identity.hostname_approval_ref is required");
+      } else if (pid.hostname_approval_ref !== hostnamePolicy.approval_ref) {
+        fail(
+          "invalid_provider_hostname_approval_ref",
+          `provider_identity.hostname_approval_ref "${pid.hostname_approval_ref}" does not match approved reference "${hostnamePolicy.approval_ref}"`,
+        );
+      }
+      if (pid.endpoint_hostname !== hostnamePolicy.hostname) {
+        fail(
+          "unapproved_provider_hostname",
+          `provider_identity.endpoint_hostname "${pid.endpoint_hostname}" does not match owner-approved hostname "${hostnamePolicy.hostname}"`,
+        );
+      } else if (pid.hostname_approval_ref === hostnamePolicy.approval_ref) {
+        providerHostnameApprovalStatus = "APPROVED_VIA_EXPLICIT_POLICY";
+      }
     }
   }
 
   // 2. Complete Approved Request Configuration Gate (fail closed on missing/mismatched fields)
+  let paginationLimitsApprovalStatus = EXT01_CONSTANTS.PAGINATION_LIMITS_APPROVAL_STATUS;
   const cfg = bundle.config;
   if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) {
     fail("missing_config", "Complete bundle.config object is required");
@@ -892,22 +1412,39 @@ export function validateExt01Bundle(bundle, opts = {}) {
       }
     }
 
-    // Frozen limit enforcement (exact approved value 1000 required)
-    if (!Number.isInteger(cfg.limit) || cfg.limit < 1) {
-      fail("invalid_limit", `config.limit must equal frozen limit ${EXT01_CONSTANTS.FROZEN_LIMIT}, got ${String(cfg.limit)}`);
-    } else if (cfg.limit > EXT01_CONSTANTS.FROZEN_LIMIT) {
-      fail("limit_exceeds_frozen_cap", `config.limit ${cfg.limit} exceeds frozen limit ${EXT01_CONSTANTS.FROZEN_LIMIT}`);
-    } else if (cfg.limit !== EXT01_CONSTANTS.FROZEN_LIMIT) {
-      fail("invalid_limit", `config.limit ${cfg.limit} cannot override frozen limit ${EXT01_CONSTANTS.FROZEN_LIMIT}`);
+    // Finding 3: Pagination limits governance approval gate + strict numeric validation
+    if (!limitsPolicy) {
+      fail(
+        "pagination_limits_unapproved",
+        `Numeric pagination limits (proposed limit=${EXT01_CONSTANTS.PROPOSED_LIMIT}, max_pages=${EXT01_CONSTANTS.PROPOSED_MAX_PAGES}) lack a canonical owner approval reference amending ${EXT01_CONSTANTS.AUTH_ID}`,
+      );
+    } else {
+      if (typeof cfg.pagination_limits_approval_ref !== "string" || cfg.pagination_limits_approval_ref.trim() === "") {
+        fail("missing_pagination_limits_approval_ref", "config.pagination_limits_approval_ref is required");
+      } else if (cfg.pagination_limits_approval_ref !== limitsPolicy.approval_ref) {
+        fail(
+          "invalid_pagination_limits_approval_ref",
+          `config.pagination_limits_approval_ref "${cfg.pagination_limits_approval_ref}" does not match approved reference "${limitsPolicy.approval_ref}"`,
+        );
+      } else {
+        paginationLimitsApprovalStatus = "APPROVED_VIA_EXPLICIT_POLICY";
+      }
     }
 
-    // Frozen max_pages enforcement (exact approved value 20 required)
+    if (!Number.isInteger(cfg.limit) || cfg.limit < 1) {
+      fail("invalid_limit", `config.limit must be a positive integer equal to ${targetLimit}, got ${String(cfg.limit)}`);
+    } else if (cfg.limit > targetLimit) {
+      fail("limit_exceeds_cap", `config.limit ${cfg.limit} exceeds configured limit ${targetLimit}`);
+    } else if (cfg.limit !== targetLimit) {
+      fail("invalid_limit", `config.limit ${cfg.limit} does not match configured limit ${targetLimit}`);
+    }
+
     if (!Number.isInteger(cfg.max_pages) || cfg.max_pages < 1) {
-      fail("invalid_max_pages", `config.max_pages must equal frozen cap ${EXT01_CONSTANTS.FROZEN_MAX_PAGES}, got ${String(cfg.max_pages)}`);
-    } else if (cfg.max_pages > EXT01_CONSTANTS.FROZEN_MAX_PAGES) {
-      fail("max_pages_exceeds_frozen_cap", `config.max_pages ${cfg.max_pages} exceeds frozen cap ${EXT01_CONSTANTS.FROZEN_MAX_PAGES}`);
-    } else if (cfg.max_pages !== EXT01_CONSTANTS.FROZEN_MAX_PAGES) {
-      fail("invalid_max_pages", `config.max_pages ${cfg.max_pages} cannot override frozen cap ${EXT01_CONSTANTS.FROZEN_MAX_PAGES}`);
+      fail("invalid_max_pages", `config.max_pages must be a positive integer equal to ${targetMaxPages}, got ${String(cfg.max_pages)}`);
+    } else if (cfg.max_pages > targetMaxPages) {
+      fail("max_pages_exceeds_cap", `config.max_pages ${cfg.max_pages} exceeds configured cap ${targetMaxPages}`);
+    } else if (cfg.max_pages !== targetMaxPages) {
+      fail("invalid_max_pages", `config.max_pages ${cfg.max_pages} does not match configured cap ${targetMaxPages}`);
     }
   }
 
@@ -917,6 +1454,13 @@ export function validateExt01Bundle(bundle, opts = {}) {
   if (bundle.initial_supply && typeof bundle.initial_supply === "object") {
     validateSupplyRequestEvidence(bundle.initial_supply.request, "initial_supply", undefined, fail);
     initTs = validateOperationTimestamps(bundle.initial_supply, "initial_supply", fail);
+    // Finding 2: Enforce genesis operation precedes initial supply anchoring
+    if (genesisCheck.respMs !== null && initTs.reqMs !== null && initTs.reqMs < genesisCheck.respMs) {
+      fail(
+        "non_monotonic_timestamp",
+        `initial_supply.request_timestamp_utc (${bundle.initial_supply.request_timestamp_utc}) precedes genesis_hash.response_timestamp_utc (${bundle.genesis_hash.response_timestamp_utc})`,
+      );
+    }
   }
   const initSupply = validateSupplyResponse(bundle.initial_supply, "initial_supply", null);
   if (!initSupply.ok) {
@@ -927,7 +1471,6 @@ export function validateExt01Bundle(bundle, opts = {}) {
   if (anchorSlot === null) {
     fail("missing_anchor_slot", "Valid integer anchor slot from initial finalized getTokenSupply result.context.slot is required");
   } else {
-    // If a separate bundle.anchor_slot field is present, it must equal initial_supply.result.context.slot exactly.
     if (bundle.anchor_slot !== undefined && bundle.anchor_slot !== anchorSlot) {
       fail(
         "anchor_slot_mismatch",
@@ -989,7 +1532,7 @@ export function validateExt01Bundle(bundle, opts = {}) {
   }
 
   // 4. Sequential Paginated Enumeration
-  const effectiveMaxPages = EXT01_CONSTANTS.FROZEN_MAX_PAGES;
+  const effectiveMaxPages = targetMaxPages;
   const pages = bundle.pages;
   if (!Array.isArray(pages) || pages.length === 0) {
     fail("missing_pages", "pages array must be non-empty");
@@ -1023,7 +1566,7 @@ export function validateExt01Bundle(bundle, opts = {}) {
       }
 
       // Mandatory per-page request evidence, window timestamps, and sequential cursor-chain validation
-      validatePageRequestEvidence(p.request, pageNum, anchorSlot, lastCursor, fail);
+      validatePageRequestEvidence(p.request, pageNum, anchorSlot, lastCursor, targetLimit, fail);
       const pageTs = validateOperationTimestamps(p, `pages[${i}]`, fail);
       if (prevStepEndMs !== null && pageTs.reqMs !== null && pageTs.reqMs < prevStepEndMs) {
         fail(
@@ -1152,11 +1695,7 @@ export function validateExt01Bundle(bundle, opts = {}) {
       );
     }
   }
-  const finalSupply = validateSupplyResponse(
-    bundle.final_supply,
-    "final_supply",
-    anchorSlot,
-  );
+  const finalSupply = validateSupplyResponse(bundle.final_supply, "final_supply", anchorSlot);
   if (!finalSupply.ok) {
     fail("final_supply_failed", finalSupply.reason);
   }
@@ -1190,21 +1729,36 @@ export function validateExt01Bundle(bundle, opts = {}) {
     }
   }
 
-  // 7. Optional Cryptographic Evidence-to-Bundle Binding (--evidence-dir)
+  // 7. Evidence File Integrity & Payload Binding (--evidence-dir)
+  // Finding 1 & Finding 6: Never overstate integrity as provider/source or request authenticity.
   let evidenceBindingStatus = "UNBOUND_STRUCTURAL_ONLY";
-  let evidenceAuthenticityVerified = false;
+  let evidenceFileIntegrityVerified = false;
   let verifiedEvidenceFileCount = 0;
+  const evidenceGuarantees = {
+    file_integrity_against_supplied_manifest: "NOT_CHECKED",
+    bundle_raw_response_consistency: "NOT_CHECKED",
+    request_artifact_binding: "OPERATOR_RECORDED_NOT_INDEPENDENTLY_AUTHENTICATED",
+    provider_source_authenticity: "UNVERIFIED",
+    actual_rpc_request_authenticity: "UNVERIFIED",
+    operator_recorded_metadata: "OPERATOR_RECORDED_NOT_INDEPENDENTLY_AUTHENTICATED",
+  };
+
   if (opts.evidenceDir !== undefined) {
     const beforeCount = failures.length;
-    const bindRes = validateEvidenceBinding(bundle, opts.evidenceDir, fail);
-    if (failures.length === beforeCount && bindRes.verified) {
+    const bindRes = validateEvidenceBinding(bundle, opts.evidenceDir, opts, fail);
+    verifiedEvidenceFileCount = bindRes.verifiedFiles;
+    if (failures.length === beforeCount && bindRes.fileIntegrityVerified) {
       evidenceBindingStatus = bindRes.status;
-      evidenceAuthenticityVerified = true;
-      verifiedEvidenceFileCount = bindRes.verifiedFiles;
+      evidenceFileIntegrityVerified = true;
+      evidenceGuarantees.file_integrity_against_supplied_manifest = "VERIFIED";
+      evidenceGuarantees.bundle_raw_response_consistency = "VERIFIED";
+      evidenceGuarantees.request_artifact_binding = bindRes.requestArtifactBinding;
     } else {
       evidenceBindingStatus = "VERIFICATION_FAILED";
-      evidenceAuthenticityVerified = false;
-      verifiedEvidenceFileCount = bindRes.verifiedFiles;
+      evidenceFileIntegrityVerified = false;
+      evidenceGuarantees.file_integrity_against_supplied_manifest = "FAILED";
+      evidenceGuarantees.bundle_raw_response_consistency = "FAILED";
+      evidenceGuarantees.request_artifact_binding = "FAILED";
     }
   }
 
@@ -1212,18 +1766,29 @@ export function validateExt01Bundle(bundle, opts = {}) {
   // Strict EXT-01 ceiling: never "VERIFIED"
   const classification = passed ? "PARTIALLY VERIFIED" : "BLOCKED";
 
+  const evidenceIntegrityNotice = evidenceFileIntegrityVerified
+    ? evidenceGuarantees.request_artifact_binding === "VERIFIED_AGAINST_CAPTURED_REQUEST_ARTIFACTS"
+      ? "Supplied files (including the input bundle, raw response JSON, and sanitized request artifacts) matched the supplied SHA256SUMS manifest and bundle fields. This checks internal file integrity only and does NOT prove provider/source authenticity, independent manifest trustworthiness, or that the remote provider actually received or executed the recorded requests."
+      : "Supplied files (including the input bundle and raw response JSON) matched the supplied SHA256SUMS manifest and bundle response payloads; request parameters are operator-recorded metadata only (OPERATOR_RECORDED_NOT_INDEPENDENTLY_AUTHENTICATED). This checks internal file integrity only and does NOT prove provider/source authenticity or actual RPC request authenticity."
+    : opts.evidenceDir !== undefined
+      ? "Evidence file integrity or binding verification against the supplied SHA256SUMS manifest FAILED. Provider/source authenticity and actual RPC request authenticity remain UNVERIFIED."
+      : "Standalone bundle validation checked internal structure and reconciliation only (UNBOUND_STRUCTURAL_ONLY); file integrity against SHA256SUMS was not checked, and provider/source authenticity and actual RPC request authenticity remain UNVERIFIED.";
+
   return {
     classification,
     valid: passed,
     evidence_binding_status: evidenceBindingStatus,
-    evidence_authenticity_verified: evidenceAuthenticityVerified,
+    evidence_file_integrity_verified: evidenceFileIntegrityVerified,
     verified_evidence_file_count: verifiedEvidenceFileCount,
-    evidence_binding_notice: evidenceAuthenticityVerified
-      ? "Raw evidence files, SHA256SUMS digests, and bundle.json payloads were cryptographically verified."
-      : "Standalone bundle validation verified internal structure and reconciliation only; raw evidence files and SHA256SUMS were not cryptographically verified (pass --evidence-dir <dir> to verify raw-file bindings).",
+    evidence_guarantees: evidenceGuarantees,
+    evidence_integrity_notice: evidenceIntegrityNotice,
+    governance_approval_status: {
+      pagination_limits: paginationLimitsApprovalStatus,
+      provider_hostname: providerHostnameApprovalStatus,
+    },
     pagination_completed: paginationCompletedCleanly,
     pages_processed: Array.isArray(pages) ? pages.length : 0,
-    limit: EXT01_CONSTANTS.FROZEN_LIMIT,
+    limit: targetLimit,
     max_pages: effectiveMaxPages,
     anchor_slot: anchorSlot,
     observed_slot_range: { min: minObservedSlot, max: maxObservedSlot },
@@ -1260,7 +1825,8 @@ function printUsage(stream = process.stdout) {
       "",
       "Strictly offline validator for D-1-FISHIN-RO-001-EXT-01 enumeration bundles.",
       "Without --evidence-dir, validates bundle structure and reconciliation only (UNBOUND_STRUCTURAL_ONLY).",
-      "With --evidence-dir, also verifies SHA256SUMS and binds raw evidence JSON files to bundle.json.",
+      "With --evidence-dir, verifies SHA256SUMS integrity for the exact --input bundle, raw response JSON,",
+      "and optional sanitized request artifacts. Integrity checks do NOT establish provider or request authenticity.",
       "Exit codes: 0 = PARTIALLY VERIFIED, 1 = BLOCKED, 2 = invalid CLI usage.",
       "",
     ].join("\n"),
@@ -1279,7 +1845,8 @@ if (isMain) {
     printUsage(process.stderr);
     process.exit(2);
   }
-  const opts = {};
+  const inputArg = process.argv[inputIdx + 1];
+  const opts = { inputPath: inputArg };
   const evIdx = process.argv.indexOf("--evidence-dir");
   if (evIdx !== -1) {
     if (!process.argv[evIdx + 1]) {
@@ -1288,8 +1855,9 @@ if (isMain) {
     }
     opts.evidenceDir = process.argv[evIdx + 1];
   }
-  const rawText = readFileSync(process.argv[inputIdx + 1], "utf8");
-  const bundle = JSON.parse(rawText);
+  const rawBytes = readFileSync(inputArg);
+  opts.inputRawBytes = rawBytes;
+  const bundle = JSON.parse(rawBytes.toString("utf8"));
   const report = validateExt01Bundle(bundle, opts);
   console.log(JSON.stringify(report, null, 2));
   process.exit(report.classification === "PARTIALLY VERIFIED" ? 0 : 1);
