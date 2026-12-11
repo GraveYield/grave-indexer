@@ -12,7 +12,7 @@
     "grave_indexer": {
       "repo": "GraveYield/grave-indexer",
       "branch": "NOT COLLECTED",
-      "validator_implementation_commit_sha": "UNCOMMITTED_PENDING_OWNER_COMMIT",
+      "validator_implementation_commit_sha": "9f7192f2f96851fbb5063c30218e4a9cc65004c1",
       "execution_checkout_commit_sha": "NOT COLLECTED",
       "validator_files_unchanged_since_implementation": "NOT COLLECTED"
     },

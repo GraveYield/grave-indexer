@@ -15,12 +15,12 @@
 
 Complete before `2026-12-14T08:00:00Z` from the `GraveYield/grave-indexer` repository root:
 1. Verify and record `GraveYield/grave-indexer` revisions using the two-revision distinction:
-   - **Validator implementation revision (`validator_implementation_commit_sha`):** `UNCOMMITTED_PENDING_OWNER_COMMIT` (the exact commit containing the P1-corrected `scripts/d1/ext01_offline_validator.mjs` and `scripts/d1/ext01_offline_validator.test.mjs`).
+   - **Validator implementation revision (`validator_implementation_commit_sha`):** `9f7192f2f96851fbb5063c30218e4a9cc65004c1` (the exact commit containing the P1-corrected `scripts/d1/ext01_offline_validator.mjs` and `scripts/d1/ext01_offline_validator.test.mjs`).
    - **Execution checkout revision (`execution_checkout_commit_sha`):** The actual `git rev-parse HEAD` at the time of the EXT-01 operation, recorded at runtime in `reports/manifest.json` alongside `git branch --show-current`.
-   - Use a reviewed checkout containing the pinned validator implementation commit. If the execution checkout is later than `UNCOMMITTED_PENDING_OWNER_COMMIT`, verify before starting that the implementation commit is an ancestor of `HEAD` and that neither validator file has changed since that commit:
+   - Use a reviewed checkout containing the pinned validator implementation commit. If the execution checkout is later than `9f7192f2f96851fbb5063c30218e4a9cc65004c1`, verify before starting that the implementation commit is an ancestor of `HEAD` and that neither validator file has changed since that commit:
      ```bash
-     git merge-base --is-ancestor UNCOMMITTED_PENDING_OWNER_COMMIT HEAD
-     git diff --quiet UNCOMMITTED_PENDING_OWNER_COMMIT HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
+     git merge-base --is-ancestor 9f7192f2f96851fbb5063c30218e4a9cc65004c1 HEAD
+     git diff --quiet 9f7192f2f96851fbb5063c30218e4a9cc65004c1 HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
      ```
 2. Create an isolated evidence directory outside any git repo:
    ```bash
