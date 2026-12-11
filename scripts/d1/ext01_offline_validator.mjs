@@ -238,6 +238,41 @@ function validateSupplyResponse(resp, label, minSlot = null) {
   return { ok: true, amount, decimals, slot };
 }
 
+function validateSupplyRequestEvidence(req, label, requiredMinContextSlot, fail) {
+  const missingCode = `missing_${label}_request_metadata`;
+  const mismatchCode = `${label}_request_config_mismatch`;
+  if (!req || typeof req !== "object" || Array.isArray(req)) {
+    fail(missingCode, `${label} is missing required request metadata object`);
+    return;
+  }
+  if (req.provider !== EXT01_CONSTANTS.PROVIDER) {
+    fail(mismatchCode, `${label} request provider must be ${EXT01_CONSTANTS.PROVIDER}, got ${String(req.provider)}`);
+  }
+  if (req.method !== EXT01_CONSTANTS.SUPPLY_METHOD) {
+    fail(mismatchCode, `${label} request method must be ${EXT01_CONSTANTS.SUPPLY_METHOD}, got ${String(req.method)}`);
+  }
+  if (req.lp_mint !== EXT01_CONSTANTS.LP_MINT) {
+    fail(mismatchCode, `${label} request lp_mint must be ${EXT01_CONSTANTS.LP_MINT}, got ${String(req.lp_mint)}`);
+  }
+  if (req.commitment !== EXT01_CONSTANTS.COMMITMENT) {
+    fail(mismatchCode, `${label} request commitment must be ${EXT01_CONSTANTS.COMMITMENT}, got ${String(req.commitment)}`);
+  }
+  if (requiredMinContextSlot !== undefined) {
+    const hasCamel = Object.prototype.hasOwnProperty.call(req, "minContextSlot");
+    const hasSnake = Object.prototype.hasOwnProperty.call(req, "min_context_slot");
+    if (hasCamel && hasSnake && req.minContextSlot !== req.min_context_slot) {
+      fail(mismatchCode, `${label} request has conflicting minContextSlot and min_context_slot`);
+      return;
+    }
+    const minContextSlot = hasCamel ? req.minContextSlot : hasSnake ? req.min_context_slot : undefined;
+    if (!Number.isSafeInteger(minContextSlot) || minContextSlot < 0) {
+      fail(mismatchCode, `${label} request minContextSlot must be a non-negative integer, got ${String(minContextSlot)}`);
+    } else if (requiredMinContextSlot !== null && minContextSlot !== requiredMinContextSlot) {
+      fail(mismatchCode, `${label} request minContextSlot (${minContextSlot}) !== anchor_slot (${requiredMinContextSlot})`);
+    }
+  }
+}
+
 /**
  * Mandatory per-page request evidence and sequential cursor-chain validation.
  * Every page must supply a complete request object proving the approved parameters
@@ -442,6 +477,9 @@ export function validateExt01Bundle(bundle, opts = {}) {
 
   // 3. Initial Supply & Standardized Anchor-Slot Provenance
   // Anchor slot MUST be derived strictly from initial finalized getTokenSupply result.context.slot.
+  if (bundle.initial_supply && typeof bundle.initial_supply === "object") {
+    validateSupplyRequestEvidence(bundle.initial_supply.request, "initial_supply", undefined, fail);
+  }
   const initSupply = validateSupplyResponse(bundle.initial_supply, "initial_supply", null);
   if (!initSupply.ok) {
     fail("initial_supply_failed", initSupply.reason);
@@ -639,6 +677,9 @@ export function validateExt01Bundle(bundle, opts = {}) {
   }
 
   // 5. Final Supply Read
+  if (bundle.final_supply && typeof bundle.final_supply === "object") {
+    validateSupplyRequestEvidence(bundle.final_supply.request, "final_supply", anchorSlot, fail);
+  }
   const finalSupply = validateSupplyResponse(
     bundle.final_supply,
     "final_supply",

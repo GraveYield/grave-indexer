@@ -54,6 +54,19 @@ function makeAccountEntry({
   };
 }
 
+function makeSupplyRequest({ minContextSlot = undefined } = {}) {
+  const req = {
+    provider: EXT01_CONSTANTS.PROVIDER,
+    method: EXT01_CONSTANTS.SUPPLY_METHOD,
+    lp_mint: EXT01_CONSTANTS.LP_MINT,
+    commitment: EXT01_CONSTANTS.COMMITMENT,
+  };
+  if (minContextSlot !== undefined) {
+    req.minContextSlot = minContextSlot;
+  }
+  return req;
+}
+
 function makePageRequest({ anchorSlot = 480_000_000, paginationKey = null } = {}) {
   const req = {
     provider: EXT01_CONSTANTS.PROVIDER,
@@ -152,11 +165,13 @@ function makeValidBundle({
       timestamp_utc: "2026-12-14T08:01:00Z",
     },
     initial_supply: {
+      request: makeSupplyRequest(),
       httpStatus: 200,
       result: { context: { slot: anchorSlot }, value: { amount: totalSupply, decimals: 9 } },
     },
     pages: resolvedPages,
     final_supply: {
+      request: makeSupplyRequest({ minContextSlot: anchorSlot }),
       httpStatus: 200,
       result: { context: { slot: finalSlot }, value: { amount: totalSupply, decimals: 9 } },
     },
@@ -1046,5 +1061,81 @@ describe("EXT-01 Offline Validator — Mandatory Per-Page Request Evidence & Cur
     const res = validateExt01Bundle(b);
     assert.equal(res.classification, "BLOCKED");
     assert.ok(res.failures.some((f) => f.code === "cursor_chain_mismatch"));
+  });
+});
+
+describe("EXT-01 Offline Validator — Mandatory Supply-Request Evidence Regressions", () => {
+  test("60. Missing initial_supply.request metadata -> BLOCKED (missing_initial_supply_request_metadata)", () => {
+    const b = makeValidBundle();
+    delete b.initial_supply.request;
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "missing_initial_supply_request_metadata"));
+  });
+
+  test("61. Empty or contradictory initial_supply.request metadata -> BLOCKED (initial_supply_request_config_mismatch)", () => {
+    const bEmpty = makeValidBundle();
+    bEmpty.initial_supply.request = {};
+    const r1 = validateExt01Bundle(bEmpty);
+    assert.equal(r1.classification, "BLOCKED");
+    assert.ok(r1.failures.some((f) => f.code === "initial_supply_request_config_mismatch"));
+
+    for (const [field, badVal] of [
+      ["provider", "alchemy"],
+      ["method", "getAccountInfo"],
+      ["lp_mint", makePubkey(88)],
+      ["commitment", "confirmed"],
+    ]) {
+      const b = makeValidBundle();
+      b.initial_supply.request[field] = badVal;
+      const res = validateExt01Bundle(b);
+      assert.equal(res.classification, "BLOCKED", `Expected BLOCKED for bad initial_supply.request.${field}`);
+      assert.ok(res.failures.some((f) => f.code === "initial_supply_request_config_mismatch"));
+    }
+  });
+
+  test("62. Missing final_supply.request metadata -> BLOCKED (missing_final_supply_request_metadata)", () => {
+    const b = makeValidBundle();
+    delete b.final_supply.request;
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "missing_final_supply_request_metadata"));
+  });
+
+  test("63. Empty or contradictory final_supply.request metadata -> BLOCKED (final_supply_request_config_mismatch)", () => {
+    const bEmpty = makeValidBundle();
+    bEmpty.final_supply.request = {};
+    const r1 = validateExt01Bundle(bEmpty);
+    assert.equal(r1.classification, "BLOCKED");
+    assert.ok(r1.failures.some((f) => f.code === "final_supply_request_config_mismatch"));
+
+    for (const [field, badVal] of [
+      ["provider", "alchemy"],
+      ["method", "getAccountInfo"],
+      ["lp_mint", makePubkey(88)],
+      ["commitment", "confirmed"],
+    ]) {
+      const b = makeValidBundle();
+      b.final_supply.request[field] = badVal;
+      const res = validateExt01Bundle(b);
+      assert.equal(res.classification, "BLOCKED", `Expected BLOCKED for bad final_supply.request.${field}`);
+      assert.ok(res.failures.some((f) => f.code === "final_supply_request_config_mismatch"));
+    }
+  });
+
+  test("64. final_supply.request missing minContextSlot -> BLOCKED (final_supply_request_config_mismatch)", () => {
+    const b = makeValidBundle();
+    delete b.final_supply.request.minContextSlot;
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "final_supply_request_config_mismatch"));
+  });
+
+  test("65. final_supply.request minContextSlot differing from derived anchor_slot -> BLOCKED (final_supply_request_config_mismatch)", () => {
+    const b = makeValidBundle({ anchorSlot: 480_000_000, finalSlot: 480_000_010 });
+    b.final_supply.request.minContextSlot = 479_999_999;
+    const res = validateExt01Bundle(b);
+    assert.equal(res.classification, "BLOCKED");
+    assert.ok(res.failures.some((f) => f.code === "final_supply_request_config_mismatch"));
   });
 });

@@ -12,7 +12,7 @@
     "grave_indexer": {
       "repo": "GraveYield/grave-indexer",
       "branch": "NOT COLLECTED",
-      "validator_implementation_commit_sha": "9f7192f2f96851fbb5063c30218e4a9cc65004c1",
+      "validator_implementation_commit_sha": "UNCOMMITTED_PENDING_OWNER_COMMIT",
       "execution_checkout_commit_sha": "NOT COLLECTED",
       "validator_files_unchanged_since_implementation": "NOT COLLECTED"
     },
@@ -65,6 +65,19 @@
       "lp_mint": "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB",
       "response_context_slot": "NOT COLLECTED",
       "timestamp_utc": "NOT COLLECTED"
+    },
+    "initial_supply_request": {
+      "provider": "helius",
+      "method": "getTokenSupply",
+      "lp_mint": "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB",
+      "commitment": "finalized"
+    },
+    "final_supply_request": {
+      "provider": "helius",
+      "method": "getTokenSupply",
+      "lp_mint": "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB",
+      "commitment": "finalized",
+      "minContextSlot": "PENDING"
     },
     "initial_supply_raw": "NOT COLLECTED",
     "initial_supply_slot": "NOT COLLECTED",

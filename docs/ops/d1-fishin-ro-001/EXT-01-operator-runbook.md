@@ -15,12 +15,12 @@
 
 Complete before `2026-12-14T08:00:00Z` from the `GraveYield/grave-indexer` repository root:
 1. Verify and record `GraveYield/grave-indexer` revisions using the two-revision distinction:
-   - **Validator implementation revision (`validator_implementation_commit_sha`):** `9f7192f2f96851fbb5063c30218e4a9cc65004c1` (the exact commit containing the P1-corrected `scripts/d1/ext01_offline_validator.mjs` and `scripts/d1/ext01_offline_validator.test.mjs`).
+   - **Validator implementation revision (`validator_implementation_commit_sha`):** `UNCOMMITTED_PENDING_OWNER_COMMIT` (the exact commit containing the P1-corrected `scripts/d1/ext01_offline_validator.mjs` and `scripts/d1/ext01_offline_validator.test.mjs`).
    - **Execution checkout revision (`execution_checkout_commit_sha`):** The actual `git rev-parse HEAD` at the time of the EXT-01 operation, recorded at runtime in `reports/manifest.json` alongside `git branch --show-current`.
-   - Use a reviewed checkout containing the pinned validator implementation commit. If the execution checkout is later than `9f7192f2f96851fbb5063c30218e4a9cc65004c1`, verify before starting that the implementation commit is an ancestor of `HEAD` and that neither validator file has changed since that commit:
+   - Use a reviewed checkout containing the pinned validator implementation commit. If the execution checkout is later than `UNCOMMITTED_PENDING_OWNER_COMMIT`, verify before starting that the implementation commit is an ancestor of `HEAD` and that neither validator file has changed since that commit:
      ```bash
-     git merge-base --is-ancestor 9f7192f2f96851fbb5063c30218e4a9cc65004c1 HEAD
-     git diff --quiet 9f7192f2f96851fbb5063c30218e4a9cc65004c1 HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
+     git merge-base --is-ancestor UNCOMMITTED_PENDING_OWNER_COMMIT HEAD
+     git diff --quiet UNCOMMITTED_PENDING_OWNER_COMMIT HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
      ```
 2. Create an isolated evidence directory outside any git repo:
    ```bash
@@ -31,7 +31,7 @@ Complete before `2026-12-14T08:00:00Z` from the `GraveYield/grave-indexer` repos
    ```bash
    test -n "${SNAPSHOTTER_RPC_URL:-}" && echo "SNAPSHOTTER_RPC_URL=SET" || echo "SNAPSHOTTER_RPC_URL=UNSET"
    ```
-5. From the `GraveYield/grave-indexer` repository root, verify the offline validator CLI and 59-case test suite pass locally:
+5. From the `GraveYield/grave-indexer` repository root, verify the offline validator CLI and 65-case test suite pass locally:
    ```bash
    node scripts/d1/ext01_offline_validator.mjs --help
    node --test scripts/d1/ext01_offline_validator.test.mjs
@@ -63,7 +63,7 @@ At or after `2026-12-14T08:00:00Z` (and before `2026-12-14T09:00:00Z`):
      - `response_context_slot`: `<result.context.slot>`
      - `timestamp_utc`: `<UTC ISO-8601 request/response timestamp>`
    - UTC request/response timestamps.
-3. Save redacted response to `raw/01_initial_supply.json`. Abort (`BLOCKED`) on error or malformed fields.
+3. Save redacted response to `raw/01_initial_supply.json` and preserve the redacted `initial_supply.request` metadata object (`provider: "helius"`, `method: "getTokenSupply"`, `lp_mint: "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB"`, `commitment: "finalized"`) in `reports/bundle.json`. Abort (`BLOCKED`) on error or malformed fields.
 
 ---
 
@@ -110,19 +110,19 @@ Validate every returned account record:
 Immediately after `paginationKey === null`:
 1. Call `getTokenSupply` for `CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB` with `commitment: "finalized"` and `minContextSlot: <anchor_slot>`.
 2. Record `final_supply_raw = result.value.amount`, `final_slot = result.context.slot`, and UTC timestamps.
-3. Verify `final_slot >= anchor_slot`. Save redacted response to `raw/99_final_supply.json`.
+3. Verify `final_slot >= anchor_slot`. Save redacted response to `raw/99_final_supply.json` and preserve the redacted `final_supply.request` metadata object (`provider: "helius"`, `method: "getTokenSupply"`, `lp_mint: "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB"`, `commitment: "finalized"`, `minContextSlot: <anchor_slot>`) in `reports/bundle.json`.
 
 ---
 
 ## Phase 7 — Reconciliation & Offline Validation
 
-1. Assemble the redacted `reports/bundle.json` containing the complete `config` object, `anchor_provenance` from Phase 3, and **mandatory per-page `request` metadata** (including `paginationKey` proving Page 1 starts with `null`/omitted and every subsequent page matches the preceding page's returned `paginationKey`), then run the offline validator from the `GraveYield/grave-indexer` repository root:
+1. Assemble the redacted `reports/bundle.json` containing the complete `config` object, `anchor_provenance` from Phase 3, **mandatory `initial_supply.request` and `final_supply.request` metadata**, and **mandatory per-page `request` metadata** (including `paginationKey` proving Page 1 starts with `null`/omitted and every subsequent page matches the preceding page's returned `paginationKey`), then run the offline validator from the `GraveYield/grave-indexer` repository root:
    ```bash
    node scripts/d1/ext01_offline_validator.mjs --input ~/ext01-evidence/2026-12-14-run/reports/bundle.json
    ```
 2. Verify exact `BigInt` equality:
    `sum(unique enumerated balances) == initial_supply_raw == final_supply_raw`.
-3. Any mismatch, missing/invalid config field, missing/incomplete/contradictory per-page `request` metadata, broken cursor chain, anchor provenance mismatch, or supply drift classifies the run as `BLOCKED`.
+3. Any mismatch, missing/invalid config field, missing/incomplete/contradictory supply or per-page `request` metadata, broken cursor chain, anchor provenance mismatch, or supply drift classifies the run as `BLOCKED`.
 
 ---
 
