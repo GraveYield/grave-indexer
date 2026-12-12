@@ -1556,6 +1556,7 @@ All three steps execute inside a single `set -euo pipefail` subshell. Any redact
   let summary;
   try { summary = JSON.parse(fs.readFileSync(summaryPath, "utf8")); } catch { fail("logs/probe-summary.json is invalid JSON"); }
 
+  if (!summary || typeof summary !== "object" || Array.isArray(summary)) fail("probe-summary.json must be a JSON object");
   if (summary.schema_version !== "ext01-schema-probe-summary-v3") fail("invalid schema_version");
   if (summary.decision_id !== "D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-01") fail("invalid decision_id");
   if (summary.scope_binding !== "helius:mainnet-beta:finalized:getGenesisHash+getTokenSupply+getProgramAccountsV2(limit=1,cursor=omitted)") {
@@ -1569,6 +1570,18 @@ All three steps execute inside a single `set -euo pipefail` subshell. Any redact
   const validDispositions = new Set(["COMPLETED", "BLOCKED", "INCONCLUSIVE", "INTERRUPTED"]);
   if (!validDispositions.has(summary.disposition)) fail("invalid disposition");
   if (!Array.isArray(summary.operations) || summary.operations.length > 3) fail("invalid operations array");
+  const requiredCounters = [
+    "requests_prepared",
+    "dispatch_intents_recorded",
+    "fetch_attempts",
+    "provider_http_responses_received",
+    "outcome_artifacts_persisted",
+  ];
+  for (const ck of requiredCounters) {
+    if (typeof summary[ck] !== "number" || !Number.isSafeInteger(summary[ck]) || summary[ck] < 0) {
+      fail(`invalid non-negative integer counter: ${ck}`);
+    }
+  }
 
   function validateSafeRawRelPath(rel) {
     if (typeof rel !== "string" || rel.length === 0) fail("empty artifact path");
@@ -1591,13 +1604,28 @@ All three steps execute inside a single `set -euo pipefail` subshell. Any redact
   const expectedRawFiles = new Set();
   let cPrepared = 0, cIntent = 0, cFetch = 0, cHttpResp = 0, cOutcome = 0;
 
+  const booleanFlags = [
+    "prepared",
+    "dispatch_intent_recorded",
+    "fetch_attempted",
+    "provider_http_response_received",
+    "outcome_artifact_persisted",
+  ];
   for (let i = 0; i < summary.operations.length; i++) {
     const op = summary.operations[i];
     const seq = i + 1;
-    if (!op || typeof op !== "object") fail(`invalid operation entry at index ${i}`);
-    if (op.operation_sequence !== seq) fail(`out-of-order or duplicate operation_sequence at index ${i}`);
-    if (op.jsonrpc_id !== seq || op.method !== expectedMethods[seq]) fail(`method/id mismatch at sequence ${seq}`);
-    if (!validOutcomes.has(op.outcome)) fail(`invalid outcome at sequence ${seq}`);
+    if (!op || typeof op !== "object" || Array.isArray(op)) fail(`invalid non-array operation object at index ${i}`);
+    if (typeof op.step_key !== "string" || op.step_key.length === 0) fail(`invalid step_key at index ${i}`);
+    if (typeof op.operation_sequence !== "number" || !Number.isSafeInteger(op.operation_sequence) || op.operation_sequence !== seq) {
+      fail(`out-of-order or invalid operation_sequence at index ${i}`);
+    }
+    if (typeof op.jsonrpc_id !== "number" || !Number.isSafeInteger(op.jsonrpc_id) || op.jsonrpc_id !== seq || op.method !== expectedMethods[seq]) {
+      fail(`method/id mismatch at sequence ${seq}`);
+    }
+    for (const fk of booleanFlags) {
+      if (typeof op[fk] !== "boolean") fail(`lifecycle flag ${fk} must be boolean at sequence ${seq}`);
+    }
+    if (typeof op.outcome !== "string" || !validOutcomes.has(op.outcome)) fail(`invalid outcome at sequence ${seq}`);
 
     if (op.dispatch_intent_recorded && !op.prepared) fail(`dispatch_intent without prepared at sequence ${seq}`);
     if (op.fetch_attempted && !op.dispatch_intent_recorded) fail(`fetch_attempted without dispatch_intent at sequence ${seq}`);
@@ -2202,6 +2230,35 @@ await test("phase3_rejects_outcome_artifact_without_fetch_or_dispatch_intent", a
   } finally { env.cleanup(); }
 });
 
+// 31. Phase 3 rejects string-valued lifecycle flags, array operation entries, and non-integer counters
+await test("phase3_strict_type_validation_flags_entries_and_counters", async () => {
+  const { env } = await runWithResponses([validStep1(), validStep2(), validStep3()]);
+  const summaryPath = path.join(env.probeDir, "logs/probe-summary.json");
+  const origSummary = JSON.parse(fs.readFileSync(summaryPath, "utf8"));
+  try {
+    // String-valued lifecycle flag ("false" / "true")
+    const strFlag = structuredClone(origSummary);
+    strFlag.operations[0].fetch_attempted = "false";
+    fs.writeFileSync(summaryPath, JSON.stringify(strFlag, null, 2));
+    assert.notEqual(runPhase3(env.probeDir).status, 0);
+    assert.equal(fs.existsSync(path.join(env.probeDir, "hashes/SHA256SUMS")), false);
+
+    // Array operation entry
+    const arrOp = structuredClone(origSummary);
+    arrOp.operations = [[]];
+    fs.writeFileSync(summaryPath, JSON.stringify(arrOp, null, 2));
+    assert.notEqual(runPhase3(env.probeDir).status, 0);
+
+    // Non-integer / string / negative summary counters
+    for (const badVal of ["3", 1.5, -1, null, true]) {
+      const badCnt = structuredClone(origSummary);
+      badCnt.requests_prepared = badVal;
+      fs.writeFileSync(summaryPath, JSON.stringify(badCnt, null, 2));
+      assert.notEqual(runPhase3(env.probeDir).status, 0);
+    }
+  } finally { env.cleanup(); }
+});
+
 console.log(`OFFLINE_BEHAVIORAL_TESTS_PASSED=${passed} FAILED=0`);
 ```
 
@@ -2210,7 +2267,7 @@ console.log(`OFFLINE_BEHAVIORAL_TESTS_PASSED=${passed} FAILED=0`);
 - **Fixture Suite Storage & Invocation:** Extracted directly from §3.4 (`probe_schema_v2.mjs`), §5 (`phase3.sh`), and §6.1 (`offline_behavioral_tests.mjs`) of this document into an ephemeral temporary directory outside the repository (`mktemp -d`), then invoked with `node "$TMPDIR/offline_behavioral_tests.mjs" "$TMPDIR/probe_schema_v2.mjs" "$TMPDIR/phase3.sh"`. No external or unpublished test files were used; any reviewer can reproduce the exact run by extracting those three blocks from this file.
 - **Exact Extracted Digests (SHA-256):**
   - `probe_schema_v2.mjs`: `cfef190884cef98fd301571cee8a8109401f1c50c682f71793bb1dec5d0adc55`
-  - `offline_behavioral_tests.mjs`: `6170164caf61229e6ae176f9baa6acc52699a9adf8c7956e4123c95945c70ad6`
+  - `offline_behavioral_tests.mjs`: `1a16986ae9725f0318f09c79fa87ef6c72d9c58fc474b28823f3d2a1c23e6254`
 - **Runtime & Tool Versions:**
   - `node`: `v18.20.4`
   - `bash`: `GNU bash, version 5.2.15(1)-release (x86_64-pc-linux-gnu)`
@@ -2220,7 +2277,7 @@ console.log(`OFFLINE_BEHAVIORAL_TESTS_PASSED=${passed} FAILED=0`);
   1. `node --check "$TMPDIR/probe_schema_v2.mjs"` → exit `0` (`SYNTAX_OK`)
   2. `node --check "$TMPDIR/offline_behavioral_tests.mjs"` → exit `0` (`SYNTAX_OK`)
   3. `bash -n "$TMPDIR"/block_*.sh` (all `6` embedded Bash blocks) → exit `0` (`SYNTAX_OK`)
-  4. `node "$TMPDIR/offline_behavioral_tests.mjs" "$TMPDIR/probe_schema_v2.mjs" "$TMPDIR/phase3.sh"` → exit `0` (`OFFLINE_BEHAVIORAL_TESTS_PASSED=14 FAILED=0`, covering valid 1-account & 0-account runs, atomic non-overwriting `linkSync`, directory `fsync` failures on guard and dispatch intent, JSON-RPC 2.0 envelope/error/transport/HTTP/redirect/timeout/oversized-body, all 7 endpoint URL rejections, all 17 Step 3 structure/cardinality/165-byte SPL/cursor cases, existing guard & stale directory, and all 11 Phase 3 reconciliation/orphan/path-traversal/symlink/redaction/SHA-tamper cases)
+  4. `node "$TMPDIR/offline_behavioral_tests.mjs" "$TMPDIR/probe_schema_v2.mjs" "$TMPDIR/phase3.sh"` → exit `0` (`OFFLINE_BEHAVIORAL_TESTS_PASSED=15 FAILED=0`, covering valid 1-account & 0-account runs, atomic non-overwriting `linkSync`, directory `fsync` failures on guard and dispatch intent, JSON-RPC 2.0 envelope/error/transport/HTTP/redirect/timeout/oversized-body, all 7 endpoint URL rejections, all 17 Step 3 structure/cardinality/165-byte SPL/cursor cases, existing guard & stale directory, and all 11 Phase 3 reconciliation/orphan/path-traversal/symlink/redaction/SHA-tamper cases)
   5. `node --test scripts/d1/ext01_offline_validator.test.mjs` → exit `0` (`106` tests, `18` suites, `106` pass, `0` fail, `0` skipped)
 - **Not Executed (Prohibited Prior to Window):** Live execution of `probe_schema_v2.mjs` against `mainnet.helius-rpc.com` and live Termux device clock/filesystem preflight (§3.1–§3.3) remain unexecuted until owner sign-off and the approved December 13, 2026 `08:00–08:15 UTC` window.
 
