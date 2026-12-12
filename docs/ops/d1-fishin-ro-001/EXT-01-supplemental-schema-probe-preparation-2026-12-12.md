@@ -35,8 +35,9 @@ This preparation procedure incorporates the following fail-closed controls:
 3. **Fail-closed `https:` + bare hostname check + `redirect: "error"`:** Enforces `https:` protocol and `mainnet.helius-rpc.com`, and rejects HTTP redirects so `fetch()` cannot silently move to another host.
 4. **Pre-dispatch window recheck + bounded request timeout:** Rechecks `[2026-12-13T08:00:00Z, 2026-12-13T08:15:00Z)` immediately before `fetch()` (after synchronous request-file write), records `dispatch_timestamp_utc`, validates `dispatch <= response < WINDOW_END`, and caps each request timeout via `AbortSignal.timeout()` so a stalled request cannot extend past `08:15:00Z`.
 5. **Minimized redacted evidence & zero untrusted provider error text:** Never writes raw full RPC responses, holder pubkeys, base64 account blobs, or raw provider `error.message`/`error.data` strings to disk or stdout. Retains only structural observations and numeric JSON-RPC error codes with static local classifications.
-6. **Symmetric cursor validation & strict recognizable-structure requirement:** Inspects and validates `paginationKey` at **both** `result.value.paginationKey` and `result.paginationKey` regardless of location (distinguishing absent vs. explicit `null` vs. non-empty string, rejecting unexpected types at either location, and rejecting conflicting cursor fields present at both locations). Also requires a recognized accounts-array location, recognizable context slot (`>= anchorSlot`; `< anchorSlot` fails `BLOCKED`; missing context fails `INCONCLUSIVE`), and valid account shape if an account is returned before classifying `REQUEST_ACCEPTED_STRUCTURE_OBSERVED`. Empty `{}` or unrecognized structures classify as `INCONCLUSIVE`.
-7. **Single-subshell SHA-256 manifest generation & verification + preserved transport failures:** Executes manifest generation and verification inside one `set -euo pipefail` subshell from `$PROBE_DIR`, failing closed on missing or empty `raw/`/`logs/` directories or missing `probe_schema_v2.mjs`, records `script_sha256` in `logs/probe-summary.json`, and preserves `transport_error` classifications without overwriting them.
+6. **JSON-RPC 2.0 envelope validation on every request:** Verifies on all three requests (`id: 1`, `2`, `3`) that the parsed response is a JSON object with `jsonrpc === "2.0"`, matching `id`, and mutually exclusive `result` or `error` (never both, never neither, and a valid object when `error` is present). Any envelope failure stops immediately as `INCONCLUSIVE` without proceeding to the next request.
+7. **Symmetric cursor validation & strict recognizable-structure requirement:** Inspects and validates `paginationKey` at **both** `result.value.paginationKey` and `result.paginationKey` regardless of location (distinguishing absent vs. explicit `null` vs. non-empty string, rejecting unexpected types at either location, and unconditionally rejecting any dual-location presence where `paginationKey` appears at both locations simultaneously, whether values match or differ, as `INCONCLUSIVE`). Also requires a recognized accounts-array location, recognizable context slot (`>= anchorSlot`; `< anchorSlot` fails `BLOCKED`; missing context fails `INCONCLUSIVE`), and valid account shape if an account is returned before classifying `REQUEST_ACCEPTED_STRUCTURE_OBSERVED`. Empty `{}` or unrecognized structures classify as `INCONCLUSIVE`.
+8. **Single-subshell SHA-256 manifest generation & verification + preserved transport failures:** Executes manifest generation and verification inside one `set -euo pipefail` subshell from `$PROBE_DIR`, independently verifying that `probe_schema_v2.mjs` exists and that **each** of `raw/` and `logs/` exists and contains at least one file (failing closed if either directory is missing or empty), records `script_sha256` in `logs/probe-summary.json`, and preserves `transport_error` classifications without overwriting them.
 
 ---
 
@@ -175,6 +176,43 @@ function classifyTransportError(err) {
   return "transport_error";
 }
 
+function validateJsonRpcEnvelope(parsed, expectedId) {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return {
+      valid: false,
+      jsonrpc_ok: false,
+      id_matched: false,
+      has_result: false,
+      has_error: false,
+      mutually_exclusive_ok: false,
+      issues: ["non_object_json_rpc_envelope"],
+    };
+  }
+  const issues = [];
+  const jsonrpcOk = parsed.jsonrpc === "2.0";
+  if (!jsonrpcOk) issues.push("invalid_jsonrpc_version");
+  const idMatched = parsed.id === expectedId;
+  if (!idMatched) issues.push(`mismatched_response_id(expected=${expectedId})`);
+  const hasResult = Object.prototype.hasOwnProperty.call(parsed, "result");
+  const hasError = Object.prototype.hasOwnProperty.call(parsed, "error");
+  const mutuallyExclusiveOk = hasResult !== hasError;
+  if (!mutuallyExclusiveOk) {
+    issues.push(hasResult && hasError ? "both_result_and_error_present" : "neither_result_nor_error_present");
+  }
+  if (hasError && (!parsed.error || typeof parsed.error !== "object" || Array.isArray(parsed.error))) {
+    issues.push("malformed_error_member");
+  }
+  return {
+    valid: issues.length === 0,
+    jsonrpc_ok: jsonrpcOk,
+    id_matched: idMatched,
+    has_result: hasResult,
+    has_error: hasError,
+    mutually_exclusive_ok: mutuallyExclusiveOk,
+    issues,
+  };
+}
+
 function inspectCursorField(obj) {
   if (!obj || typeof obj !== "object" || Array.isArray(obj) || !Object.prototype.hasOwnProperty.call(obj, "paginationKey")) {
     return { present: false, type: "absent", valid_type: true, string_length: null };
@@ -219,12 +257,13 @@ function evaluateGpaV2Result(r, anchorSlot) {
         ? r.accounts
         : null;
 
-  // Symmetric cursor validation at BOTH observed locations
+  // Symmetric cursor validation at BOTH observed locations.
+  // Any dual-location presence (whether values match or differ) is rejected unconditionally.
   const cursorAtVal = inspectCursorField(r.value);
   const cursorAtTop = inspectCursorField(r);
   const paginationKeyLocation =
     cursorAtVal.present && cursorAtTop.present
-      ? "both_conflicting"
+      ? "both_locations_present"
       : cursorAtVal.present
         ? "result.value.paginationKey"
         : cursorAtTop.present
@@ -238,7 +277,7 @@ function evaluateGpaV2Result(r, anchorSlot) {
     structureIssues.push(`invalid_result_top_paginationKey_type=${cursorAtTop.type}`);
   }
   if (cursorAtVal.present && cursorAtTop.present) {
-    structureIssues.push("conflicting_paginationKey_at_both_locations");
+    structureIssues.push("dual_location_paginationKey_present");
   }
 
   const topCtxSlot = Number.isSafeInteger(r.context?.slot) && r.context.slot > 0 ? r.context.slot : null;
@@ -488,7 +527,9 @@ const s1 = await rpcCall("step1_getGenesisHash", "01_genesis_hash", {
   method: "getGenesisHash",
   params: [],
 });
-const s1RpcErr = sanitizeRpcError(s1.parsed?.error);
+const s1Envelope = validateJsonRpcEnvelope(s1.parsed, 1);
+const s1RpcErr = s1Envelope.has_error ? sanitizeRpcError(s1.parsed?.error) : null;
+const s1Result = s1Envelope.valid && s1Envelope.has_result ? s1.parsed.result : null;
 const s1Redacted = {
   prepared_timestamp_utc: s1.prepUtc,
   dispatch_timestamp_utc: s1.dispatchUtc,
@@ -496,17 +537,24 @@ const s1Redacted = {
   timeout_ms: s1.timeoutMs,
   http_status: s1.httpStatus,
   transport_error: s1.transportError,
+  json_rpc_envelope: s1Envelope,
   json_rpc_error: s1RpcErr,
-  genesis_hash_observed: typeof s1.parsed?.result === "string" ? s1.parsed.result : null,
-  genesis_matched: s1.parsed?.result === EXPECTED_GENESIS,
+  genesis_hash_observed: typeof s1Result === "string" ? s1Result : null,
+  genesis_matched: s1Result === EXPECTED_GENESIS,
 };
 writeJson(path.join(rawDir, "01_genesis_hash.response.redacted.json"), s1Redacted);
 summary.steps.step1_getGenesisHash = s1Redacted;
 
 if (s1.timingError) finish("BLOCKED", s1.timingError);
 if (!s1.ok) finish("BLOCKED", `step1_getGenesisHash transport failure (${s1.transportError})`);
-if (s1.httpStatus !== 200 || !s1.parsed || s1RpcErr) {
-  finish("BLOCKED", `step1_getGenesisHash failed (http=${s1.httpStatus}, rpc_error=${s1RpcErr?.classification ?? "none"})`);
+if (s1.httpStatus !== 200 || !s1.parsed) {
+  finish("BLOCKED", `step1_getGenesisHash HTTP/parse failure (http=${s1.httpStatus})`);
+}
+if (!s1Envelope.valid) {
+  finish("INCONCLUSIVE", `step1_getGenesisHash invalid JSON-RPC envelope (${s1Envelope.issues.join(", ")})`);
+}
+if (s1RpcErr) {
+  finish("BLOCKED", `step1_getGenesisHash RPC error (code=${s1RpcErr.code}, classification=${s1RpcErr.classification})`);
 }
 if (!s1Redacted.genesis_matched) {
   finish("BLOCKED", "step1_getGenesisHash mismatch against expected Mainnet-Beta genesis hash");
@@ -519,10 +567,12 @@ const s2 = await rpcCall("step2_getTokenSupply", "02_initial_supply", {
   method: "getTokenSupply",
   params: [FISHIN_LP_MINT, { commitment: "finalized" }],
 });
-const s2RpcErr = sanitizeRpcError(s2.parsed?.error);
-const anchorSlot = s2.parsed?.result?.context?.slot;
-const amountRaw = s2.parsed?.result?.value?.amount;
-const decimals = s2.parsed?.result?.value?.decimals;
+const s2Envelope = validateJsonRpcEnvelope(s2.parsed, 2);
+const s2RpcErr = s2Envelope.has_error ? sanitizeRpcError(s2.parsed?.error) : null;
+const s2Result = s2Envelope.valid && s2Envelope.has_result ? s2.parsed.result : null;
+const anchorSlot = s2Result?.context?.slot;
+const amountRaw = s2Result?.value?.amount;
+const decimals = s2Result?.value?.decimals;
 const validSlot = Number.isSafeInteger(anchorSlot) && anchorSlot > 0;
 const validAmount = typeof amountRaw === "string" && /^\d+$/.test(amountRaw);
 const validDecimals = Number.isSafeInteger(decimals) && decimals >= 0 && decimals <= 255;
@@ -534,6 +584,7 @@ const s2Redacted = {
   timeout_ms: s2.timeoutMs,
   http_status: s2.httpStatus,
   transport_error: s2.transportError,
+  json_rpc_envelope: s2Envelope,
   json_rpc_error: s2RpcErr,
   context_slot: validSlot ? anchorSlot : null,
   amount_raw: validAmount ? amountRaw : null,
@@ -547,8 +598,14 @@ summary.steps.step2_getTokenSupply = s2Redacted;
 
 if (s2.timingError) finish("BLOCKED", s2.timingError);
 if (!s2.ok) finish("BLOCKED", `step2_getTokenSupply transport failure (${s2.transportError})`);
-if (s2.httpStatus !== 200 || !s2.parsed || s2RpcErr) {
-  finish("BLOCKED", `step2_getTokenSupply failed (http=${s2.httpStatus}, rpc_error=${s2RpcErr?.classification ?? "none"})`);
+if (s2.httpStatus !== 200 || !s2.parsed) {
+  finish("BLOCKED", `step2_getTokenSupply HTTP/parse failure (http=${s2.httpStatus})`);
+}
+if (!s2Envelope.valid) {
+  finish("INCONCLUSIVE", `step2_getTokenSupply invalid JSON-RPC envelope (${s2Envelope.issues.join(", ")})`);
+}
+if (s2RpcErr) {
+  finish("BLOCKED", `step2_getTokenSupply RPC error (code=${s2RpcErr.code}, classification=${s2RpcErr.classification})`);
 }
 if (!validSlot || !validAmount || !validDecimals) {
   finish(
@@ -574,8 +631,12 @@ const s3 = await rpcCall("step3_getProgramAccountsV2", "03_gpa_v2_page1", {
     },
   ],
 });
-const s3RpcErr = sanitizeRpcError(s3.parsed?.error);
-const { observed, structureIssues, slotBelowAnchor } = evaluateGpaV2Result(s3.parsed?.result, anchorSlot);
+const s3Envelope = validateJsonRpcEnvelope(s3.parsed, 3);
+const s3RpcErr = s3Envelope.has_error ? sanitizeRpcError(s3.parsed?.error) : null;
+const { observed, structureIssues, slotBelowAnchor } =
+  s3Envelope.valid && s3Envelope.has_result
+    ? evaluateGpaV2Result(s3.parsed.result, anchorSlot)
+    : { observed: null, structureIssues: [], slotBelowAnchor: false };
 
 const s3Redacted = {
   prepared_timestamp_utc: s3.prepUtc,
@@ -584,6 +645,7 @@ const s3Redacted = {
   timeout_ms: s3.timeoutMs,
   http_status: s3.httpStatus,
   transport_error: s3.transportError,
+  json_rpc_envelope: s3Envelope,
   json_rpc_error: s3RpcErr,
   observed_structure: observed,
 };
@@ -594,6 +656,9 @@ if (s3.timingError) finish("BLOCKED", s3.timingError);
 if (!s3.ok) finish("BLOCKED", `step3_getProgramAccountsV2 transport failure (${s3.transportError})`);
 if (s3.httpStatus !== 200 || !s3.parsed) {
   finish("BLOCKED", `step3_getProgramAccountsV2 HTTP/parse failure (http=${s3.httpStatus})`);
+}
+if (!s3Envelope.valid) {
+  finish("INCONCLUSIVE", `step3_getProgramAccountsV2 invalid JSON-RPC envelope (${s3Envelope.issues.join(", ")})`);
 }
 if (s3RpcErr) {
   finish(
@@ -680,11 +745,14 @@ console.log(`REDACTION_CLEAN files_scanned=${scanned}`);
   cd "$PROBE_DIR"
   test -f "probe_schema_v2.mjs" || { echo "HASH_FAIL: probe_schema_v2.mjs missing" >&2; exit 1; }
   test -d "raw" && test -d "logs" && test -d "hashes" || { echo "HASH_FAIL: required evidence directories missing" >&2; exit 1; }
-  EVIDENCE_FILES="$(find raw logs -type f | sort)"
-  test -n "$EVIDENCE_FILES" || { echo "HASH_FAIL: no evidence files under raw/ or logs/" >&2; exit 1; }
+  RAW_FILES="$(find raw -type f | sort)"
+  LOG_FILES="$(find logs -type f | sort)"
+  test -n "$RAW_FILES" || { echo "HASH_FAIL: raw/ contains no evidence files" >&2; exit 1; }
+  test -n "$LOG_FILES" || { echo "HASH_FAIL: logs/ contains no evidence files" >&2; exit 1; }
   {
     printf '%s\n' "probe_schema_v2.mjs"
-    printf '%s\n' "$EVIDENCE_FILES"
+    printf '%s\n' "$RAW_FILES"
+    printf '%s\n' "$LOG_FILES"
   } | while IFS= read -r f; do
     sha256sum -- "$f"
   done > hashes/SHA256SUMS
