@@ -11,6 +11,7 @@
 > **Owner Amendment 01 (`D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01`):**  
 > - **Owner-approved:** `limit = 1000`, `max_pages = 20`, Helius provider / existing `SNAPSHOTTER_RPC_URL` configuration with exact bare lowercase hostname `mainnet.helius-rpc.com`, and narrow owner waiver for existing PR #43 unsigned commits.  
 > - **Preserved ceilings:** Multi-page enumeration remains non-atomic (maximum classification `PARTIALLY VERIFIED`, never `VERIFIED`), and supplied-manifest SHA-256 checks do not establish cryptographic provider/source or remote RPC request authenticity.
+> **Supplemental Schema Probe (`D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-01`):** See `docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-supplemental-schema-probe-2026-12-12.md` for the separately approved one-page Helius V2 schema-compatibility probe (scope `APPROVED` 2026-12-12; execution window `APPROVED — December 13, 2026, 08:00–08:15 UTC / 16:00–16:15 PHT`; execution authorization `COMPLETE` for that scope and window; execution status `NOT STARTED`). Separate from and does not alter the December 14 EXT-01 window (`08:00–09:00 UTC` / `16:00–17:00 PHT`).
 
 ---
 
