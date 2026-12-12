@@ -23,7 +23,7 @@
 **Strict scope & interpretation limits:**
 - Authorizes **up to three sequential read-only JSON-RPC requests**, subject to the fail-closed stop rule: (1) one `getGenesisHash`, (2) one initial `getTokenSupply` for `CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB` at `"finalized"` commitment, and (3) one `getProgramAccountsV2` page (`SPL Token` program `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`, LP mint `memcmp` at offset `0`, no `dataSize` filter, `commitment: "finalized"`, `encoding: "base64"`, `withContext: true`, `minContextSlot` from Step 2, `limit: 1`, **initial pagination cursor omitted**).
 - **Helius only** via existing `SNAPSHOTTER_RPC_URL` (`https:` protocol, bare lowercase hostname `mainnet.helius-rpc.com`). Zero retries, zero `null` cursor fallback, zero alternate request shapes, zero second V2 page, zero final `getTokenSupply`, zero Alchemy, zero runtime/workflow changes, and zero external uploads.
-- A successful one-page probe establishes **only** request acceptance and observed response structure. It **cannot** establish multi-page pagination correctness, cursor stability, enumeration completeness, absence of gaps or duplicates, atomic/consistent snapshot semantics, LP supply reconciliation, or full EXT-01 readiness.
+- A successful one-page probe establishes **only** request acceptance and observed response structure. It **cannot** establish multi-page pagination correctness, cursor stability, enumeration completeness, absence of gaps or duplicates, atomic/consistent snapshot semantics, LP supply reconciliation, or full EXT-01 readiness. Neither CI success nor PR merge authorizes execution.
 
 ---
 
@@ -31,11 +31,12 @@
 
 This preparation procedure incorporates the following fail-closed controls:
 1. **Explicit `export PROBE_DIR` in every phase:** Prevents shell prefix-expansion and unexported environment-variable failures.
-2. **Fail-closed `https:` + bare hostname check + `redirect: "error"`:** Enforces `https:` protocol and `mainnet.helius-rpc.com`, and rejects HTTP redirects so `fetch()` cannot silently move to another host.
-3. **Pre-dispatch window recheck + bounded request timeout:** Rechecks `[2026-12-13T08:00:00Z, 2026-12-13T08:15:00Z)` immediately before `fetch()` (after synchronous request-file write), records `dispatch_timestamp_utc`, validates `dispatch <= response < WINDOW_END`, and caps each request timeout via `AbortSignal.timeout` so a stalled request cannot extend past `08:15:00Z`.
-4. **Minimized redacted evidence & zero untrusted provider error text:** Never writes raw full RPC responses, holder pubkeys, base64 account blobs, or raw provider `error.message`/`error.data` strings to disk or stdout. Retains only structural observations and numeric JSON-RPC error codes with static local classifications.
-5. **Strict recognizable-structure requirement:** Requires a recognized accounts-array location, recognized cursor location/type (or explicit absence), recognizable context slot (`>= anchorSlot`; `< anchorSlot` fails `BLOCKED`; missing context fails `INCONCLUSIVE`), and valid account shape if an account is returned before classifying `REQUEST_ACCEPTED_STRUCTURE_OBSERVED`. Empty `{}` or unrecognized structures classify as `INCONCLUSIVE`.
-6. **Script SHA-256 & preserved transport failures:** Computes and records the executed script's SHA-256 in `logs/probe-summary.json` and `hashes/SHA256SUMS`, and preserves `transport_error` classifications without overwriting them.
+2. **Local-only Node.js `AbortSignal.timeout()` runtime preflight:** Verifies `AbortSignal.timeout()` support locally before the window (and again at script startup), failing closed with zero network calls or credential exposure if unavailable.
+3. **Fail-closed `https:` + bare hostname check + `redirect: "error"`:** Enforces `https:` protocol and `mainnet.helius-rpc.com`, and rejects HTTP redirects so `fetch()` cannot silently move to another host.
+4. **Pre-dispatch window recheck + bounded request timeout:** Rechecks `[2026-12-13T08:00:00Z, 2026-12-13T08:15:00Z)` immediately before `fetch()` (after synchronous request-file write), records `dispatch_timestamp_utc`, validates `dispatch <= response < WINDOW_END`, and caps each request timeout via `AbortSignal.timeout()` so a stalled request cannot extend past `08:15:00Z`.
+5. **Minimized redacted evidence & zero untrusted provider error text:** Never writes raw full RPC responses, holder pubkeys, base64 account blobs, or raw provider `error.message`/`error.data` strings to disk or stdout. Retains only structural observations and numeric JSON-RPC error codes with static local classifications.
+6. **Symmetric cursor validation & strict recognizable-structure requirement:** Inspects and validates `paginationKey` at **both** `result.value.paginationKey` and `result.paginationKey` regardless of location (distinguishing absent vs. explicit `null` vs. non-empty string, rejecting unexpected types at either location, and rejecting conflicting cursor fields present at both locations). Also requires a recognized accounts-array location, recognizable context slot (`>= anchorSlot`; `< anchorSlot` fails `BLOCKED`; missing context fails `INCONCLUSIVE`), and valid account shape if an account is returned before classifying `REQUEST_ACCEPTED_STRUCTURE_OBSERVED`. Empty `{}` or unrecognized structures classify as `INCONCLUSIVE`.
+7. **Single-subshell SHA-256 manifest generation & verification + preserved transport failures:** Executes manifest generation and verification inside one `set -euo pipefail` subshell from `$PROBE_DIR`, failing closed on missing or empty `raw/`/`logs/` directories or missing `probe_schema_v2.mjs`, records `script_sha256` in `logs/probe-summary.json`, and preserves `transport_error` classifications without overwriting them.
 
 ---
 
@@ -63,7 +64,26 @@ cat "$PROBE_DIR/logs/env-versions.txt"
 
 Confirm `repo_head` matches `deafeb2f67efece97b5042e2e660b153aa6d0bbd` (or a later owner-approved commit containing PR #44) and that any untracked local `.save` files remain untracked outside the evidence directory.
 
-### 3.3 Verify `SNAPSHOTTER_RPC_URL` uses `https:` and `mainnet.helius-rpc.com` (never printing URL/key)
+### 3.3 Runtime preflight: verify `AbortSignal.timeout()` support (zero network calls, zero credentials)
+
+```bash
+node -e '
+if (typeof AbortSignal === "undefined" || typeof AbortSignal.timeout !== "function") {
+  console.error("RUNTIME_PREFLIGHT_BLOCKED: AbortSignal.timeout() is unavailable in this Node.js runtime. Resolve the Node.js runtime prerequisite before the December 13 execution window.");
+  process.exit(1);
+}
+const sig = AbortSignal.timeout(1000);
+if (!sig || typeof sig.aborted !== "boolean") {
+  console.error("RUNTIME_PREFLIGHT_BLOCKED: AbortSignal.timeout() did not return a valid AbortSignal. Resolve the Node.js runtime prerequisite before the December 13 execution window.");
+  process.exit(1);
+}
+console.log(`RUNTIME_PREFLIGHT_OK node=${process.version} abort_signal_timeout=supported`);
+'
+```
+
+If this preflight fails, **stop** and upgrade/resolve the local Node.js runtime before the December 13 execution window. Do not introduce external dependencies or remove the bounded timeout.
+
+### 3.4 Verify `SNAPSHOTTER_RPC_URL` uses `https:` and `mainnet.helius-rpc.com` (never printing URL/key)
 
 ```bash
 node -e '
@@ -78,7 +98,7 @@ console.log(`SNAPSHOTTER_RPC_URL=SET protocol=${u.protocol} endpoint_hostname=${
 '
 ```
 
-### 3.4 Save the hardened, single-request-shape probe script (`$PROBE_DIR/probe_schema_v2.mjs`)
+### 3.5 Save the hardened, single-request-shape probe script (`$PROBE_DIR/probe_schema_v2.mjs`)
 
 ```bash
 cat << 'EOF' > "$PROBE_DIR/probe_schema_v2.mjs"
@@ -100,6 +120,13 @@ const REQUIRED_HOST = "mainnet.helius-rpc.com";
 const EXPECTED_GENESIS = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 const SPL_TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const FISHIN_LP_MINT = "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB";
+
+if (typeof AbortSignal === "undefined" || typeof AbortSignal.timeout !== "function") {
+  console.error(
+    "BLOCKED: AbortSignal.timeout() is unavailable in this Node.js runtime. Resolve the Node.js runtime prerequisite before the window."
+  );
+  process.exit(1);
+}
 
 const outDir = process.env.PROBE_DIR;
 if (!outDir) {
@@ -146,6 +173,163 @@ function classifyTransportError(err) {
   if (name === "TimeoutError" || name === "AbortError") return "request_timeout";
   if (name === "TypeError") return "fetch_type_or_redirect_error";
   return "transport_error";
+}
+
+function inspectCursorField(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj) || !Object.prototype.hasOwnProperty.call(obj, "paginationKey")) {
+    return { present: false, type: "absent", valid_type: true, string_length: null };
+  }
+  const v = obj.paginationKey;
+  if (v === null) {
+    return { present: true, type: "null", valid_type: true, string_length: null };
+  }
+  if (typeof v === "string") {
+    if (v.length === 0) {
+      return { present: true, type: "empty_string", valid_type: false, string_length: 0 };
+    }
+    return { present: true, type: "string", valid_type: true, string_length: v.length };
+  }
+  const observedType = Array.isArray(v) ? "array" : typeof v;
+  return { present: true, type: observedType, valid_type: false, string_length: null };
+}
+
+function evaluateGpaV2Result(r, anchorSlot) {
+  const structureIssues = [];
+  let slotBelowAnchor = false;
+
+  if (!r || typeof r !== "object" || Array.isArray(r)) {
+    return { observed: null, structureIssues: ["non_object_result"], slotBelowAnchor: false };
+  }
+
+  const hasValAccts = Array.isArray(r.value?.accounts);
+  const hasTopAccts = Array.isArray(r.accounts);
+  const accountsLocation =
+    hasValAccts && !hasTopAccts
+      ? "result.value.accounts"
+      : !hasValAccts && hasTopAccts
+        ? "result.accounts"
+        : hasValAccts && hasTopAccts
+          ? "ambiguous_both"
+          : "unrecognized";
+
+  const activeAccts =
+    accountsLocation === "result.value.accounts"
+      ? r.value.accounts
+      : accountsLocation === "result.accounts"
+        ? r.accounts
+        : null;
+
+  // Symmetric cursor validation at BOTH observed locations
+  const cursorAtVal = inspectCursorField(r.value);
+  const cursorAtTop = inspectCursorField(r);
+  const paginationKeyLocation =
+    cursorAtVal.present && cursorAtTop.present
+      ? "both_conflicting"
+      : cursorAtVal.present
+        ? "result.value.paginationKey"
+        : cursorAtTop.present
+          ? "result.paginationKey"
+          : "absent";
+
+  if (cursorAtVal.present && !cursorAtVal.valid_type) {
+    structureIssues.push(`invalid_result_value_paginationKey_type=${cursorAtVal.type}`);
+  }
+  if (cursorAtTop.present && !cursorAtTop.valid_type) {
+    structureIssues.push(`invalid_result_top_paginationKey_type=${cursorAtTop.type}`);
+  }
+  if (cursorAtVal.present && cursorAtTop.present) {
+    structureIssues.push("conflicting_paginationKey_at_both_locations");
+  }
+
+  const topCtxSlot = Number.isSafeInteger(r.context?.slot) && r.context.slot > 0 ? r.context.slot : null;
+  const valCtxSlot = Number.isSafeInteger(r.value?.context?.slot) && r.value.context.slot > 0 ? r.value.context.slot : null;
+  const contextLocation =
+    topCtxSlot !== null && valCtxSlot === null
+      ? "result.context.slot"
+      : topCtxSlot === null && valCtxSlot !== null
+        ? "result.value.context.slot"
+        : topCtxSlot !== null && valCtxSlot !== null
+          ? "ambiguous_both"
+          : "absent_or_invalid";
+  const observedContextSlot =
+    contextLocation === "result.context.slot"
+      ? topCtxSlot
+      : contextLocation === "result.value.context.slot"
+        ? valCtxSlot
+        : null;
+
+  if (accountsLocation === "unrecognized" || accountsLocation === "ambiguous_both") {
+    structureIssues.push(`accounts_location=${accountsLocation}`);
+  }
+  if (observedContextSlot === null) {
+    structureIssues.push(`context_slot=${contextLocation}`);
+  } else if (observedContextSlot < anchorSlot) {
+    slotBelowAnchor = true;
+  }
+
+  let sampleShape = null;
+  if (activeAccts && activeAccts.length > 0) {
+    const sampleAcct = activeAccts[0];
+    if (sampleAcct && typeof sampleAcct === "object") {
+      const acct = sampleAcct.account;
+      const dataField = acct?.data;
+      const decoded =
+        Array.isArray(dataField) && typeof dataField[0] === "string"
+          ? Buffer.from(dataField[0], "base64")
+          : null;
+      const shapeRecognized =
+        typeof sampleAcct.pubkey === "string" &&
+        sampleAcct.pubkey.length > 0 &&
+        Boolean(acct && typeof acct === "object") &&
+        typeof acct.owner === "string" &&
+        typeof acct.executable === "boolean" &&
+        Array.isArray(dataField) &&
+        dataField.length === 2 &&
+        typeof dataField[0] === "string" &&
+        dataField[1] === "base64";
+      if (!shapeRecognized) {
+        structureIssues.push("unrecognized_sample_account_shape");
+      }
+      sampleShape = {
+        recognized: shapeRecognized,
+        top_keys: Object.keys(sampleAcct),
+        pubkey_present_nonempty_string: typeof sampleAcct.pubkey === "string" && sampleAcct.pubkey.length > 0,
+        account_keys: acct && typeof acct === "object" ? Object.keys(acct) : null,
+        owner: typeof acct?.owner === "string" ? acct.owner : null,
+        executable_type: typeof acct?.executable,
+        executable_value: typeof acct?.executable === "boolean" ? acct.executable : null,
+        data_is_tuple: Array.isArray(dataField),
+        data_encoding_tag: Array.isArray(dataField) ? dataField[1] : null,
+        decoded_byte_length: decoded ? decoded.length : null,
+        spl_state_byte: decoded && decoded.length >= 109 ? decoded[108] : null,
+      };
+    } else {
+      structureIssues.push("non_object_sample_account");
+    }
+  }
+
+  const observed = {
+    result_top_level_keys: Object.keys(r),
+    accounts_location: accountsLocation,
+    accounts_returned_count: activeAccts ? activeAccts.length : null,
+    context_location: contextLocation,
+    observed_context_slot: observedContextSlot,
+    context_slot_ge_anchor: observedContextSlot !== null ? observedContextSlot >= anchorSlot : null,
+    result_value_keys: r.value && typeof r.value === "object" ? Object.keys(r.value) : null,
+    paginationKey_location: paginationKeyLocation,
+    paginationKey_at_result_value: cursorAtVal,
+    paginationKey_at_result_top: cursorAtTop,
+    totalResults_present:
+      Object.prototype.hasOwnProperty.call(r, "totalResults") ||
+      Boolean(r.value && Object.prototype.hasOwnProperty.call(r.value, "totalResults")),
+    count_present:
+      Object.prototype.hasOwnProperty.call(r, "count") ||
+      Boolean(r.value && Object.prototype.hasOwnProperty.call(r.value, "count")),
+    sample_account_shape: sampleShape,
+    structure_issues: structureIssues,
+  };
+
+  return { observed, structureIssues, slotBelowAnchor };
 }
 
 const rpcUrl = process.env.SNAPSHOTTER_RPC_URL || "";
@@ -391,135 +575,7 @@ const s3 = await rpcCall("step3_getProgramAccountsV2", "03_gpa_v2_page1", {
   ],
 });
 const s3RpcErr = sanitizeRpcError(s3.parsed?.error);
-
-const r = s3.parsed?.result;
-let observed = null;
-let structureIssues = [];
-let slotBelowAnchor = false;
-
-if (r && typeof r === "object" && !Array.isArray(r)) {
-  const hasValAccts = Array.isArray(r.value?.accounts);
-  const hasTopAccts = Array.isArray(r.accounts);
-  const accountsLocation =
-    hasValAccts && !hasTopAccts
-      ? "result.value.accounts"
-      : !hasValAccts && hasTopAccts
-        ? "result.accounts"
-        : hasValAccts && hasTopAccts
-          ? "ambiguous_both"
-          : "unrecognized";
-
-  const activeAccts =
-    accountsLocation === "result.value.accounts"
-      ? r.value.accounts
-      : accountsLocation === "result.accounts"
-        ? r.accounts
-        : null;
-
-  const inspectCursor = (obj) => {
-    if (!obj || typeof obj !== "object" || !Object.prototype.hasOwnProperty.call(obj, "paginationKey")) {
-      return { present: false, type: "absent", valid_type: true, string_length: null };
-    }
-    const v = obj.paginationKey;
-    const t = v === null ? "null" : typeof v;
-    const validType = v === null || (typeof v === "string" && v.length > 0);
-    return { present: true, type: t, valid_type: validType, string_length: typeof v === "string" ? v.length : null };
-  };
-
-  const cursorAtVal = inspectCursor(r.value);
-  const cursorAtTop = inspectCursor(r);
-  const activeCursor = accountsLocation === "result.value.accounts" ? cursorAtVal : cursorAtTop;
-
-  const topCtxSlot = Number.isSafeInteger(r.context?.slot) && r.context.slot > 0 ? r.context.slot : null;
-  const valCtxSlot = Number.isSafeInteger(r.value?.context?.slot) && r.value.context.slot > 0 ? r.value.context.slot : null;
-  const contextLocation =
-    topCtxSlot !== null && valCtxSlot === null
-      ? "result.context.slot"
-      : topCtxSlot === null && valCtxSlot !== null
-        ? "result.value.context.slot"
-        : topCtxSlot !== null && valCtxSlot !== null
-          ? "ambiguous_both"
-          : "absent_or_invalid";
-  const observedContextSlot =
-    contextLocation === "result.context.slot"
-      ? topCtxSlot
-      : contextLocation === "result.value.context.slot"
-        ? valCtxSlot
-        : null;
-
-  if (accountsLocation === "unrecognized" || accountsLocation === "ambiguous_both") {
-    structureIssues.push(`accounts_location=${accountsLocation}`);
-  }
-  if (!activeCursor.valid_type) {
-    structureIssues.push(`invalid_paginationKey_type=${activeCursor.type}`);
-  }
-  if (observedContextSlot === null) {
-    structureIssues.push(`context_slot=${contextLocation}`);
-  } else if (observedContextSlot < anchorSlot) {
-    slotBelowAnchor = true;
-  }
-
-  let sampleShape = null;
-  if (activeAccts && activeAccts.length > 0) {
-    const sampleAcct = activeAccts[0];
-    if (sampleAcct && typeof sampleAcct === "object") {
-      const acct = sampleAcct.account;
-      const dataField = acct?.data;
-      const decoded =
-        Array.isArray(dataField) && typeof dataField[0] === "string"
-          ? Buffer.from(dataField[0], "base64")
-          : null;
-      const shapeRecognized =
-        typeof sampleAcct.pubkey === "string" &&
-        sampleAcct.pubkey.length > 0 &&
-        Boolean(acct && typeof acct === "object") &&
-        typeof acct.owner === "string" &&
-        typeof acct.executable === "boolean" &&
-        Array.isArray(dataField) &&
-        dataField.length === 2 &&
-        typeof dataField[0] === "string" &&
-        dataField[1] === "base64";
-      if (!shapeRecognized) {
-        structureIssues.push("unrecognized_sample_account_shape");
-      }
-      sampleShape = {
-        recognized: shapeRecognized,
-        top_keys: Object.keys(sampleAcct),
-        pubkey_present_nonempty_string: typeof sampleAcct.pubkey === "string" && sampleAcct.pubkey.length > 0,
-        account_keys: acct && typeof acct === "object" ? Object.keys(acct) : null,
-        owner: typeof acct?.owner === "string" ? acct.owner : null,
-        executable_type: typeof acct?.executable,
-        executable_value: typeof acct?.executable === "boolean" ? acct.executable : null,
-        data_is_tuple: Array.isArray(dataField),
-        data_encoding_tag: Array.isArray(dataField) ? dataField[1] : null,
-        decoded_byte_length: decoded ? decoded.length : null,
-        spl_state_byte: decoded && decoded.length >= 109 ? decoded[108] : null,
-      };
-    } else {
-      structureIssues.push("non_object_sample_account");
-    }
-  }
-
-  observed = {
-    result_top_level_keys: Object.keys(r),
-    accounts_location: accountsLocation,
-    accounts_returned_count: activeAccts ? activeAccts.length : null,
-    context_location: contextLocation,
-    observed_context_slot: observedContextSlot,
-    context_slot_ge_anchor: observedContextSlot !== null ? observedContextSlot >= anchorSlot : null,
-    result_value_keys: r.value && typeof r.value === "object" ? Object.keys(r.value) : null,
-    paginationKey_at_result_value: cursorAtVal,
-    paginationKey_at_result_top: cursorAtTop,
-    totalResults_present:
-      Object.prototype.hasOwnProperty.call(r, "totalResults") ||
-      Boolean(r.value && Object.prototype.hasOwnProperty.call(r.value, "totalResults")),
-    count_present:
-      Object.prototype.hasOwnProperty.call(r, "count") ||
-      Boolean(r.value && Object.prototype.hasOwnProperty.call(r.value, "count")),
-    sample_account_shape: sampleShape,
-    structure_issues: structureIssues,
-  };
-}
+const { observed, structureIssues, slotBelowAnchor } = evaluateGpaV2Result(s3.parsed?.result, anchorSlot);
 
 const s3Redacted = {
   prepared_timestamp_utc: s3.prepUtc,
@@ -559,7 +615,7 @@ finish("REQUEST_ACCEPTED_STRUCTURE_OBSERVED", null);
 EOF
 ```
 
-### 3.5 Verify script syntax and record script SHA-256 locally (zero network calls)
+### 3.6 Verify script syntax and record script SHA-256 locally (zero network calls)
 
 ```bash
 node --check "$PROBE_DIR/probe_schema_v2.mjs" && echo "SYNTAX_OK"
@@ -618,12 +674,26 @@ if (hits > 0) process.exit(1);
 console.log(`REDACTION_CLEAN files_scanned=${scanned}`);
 '
 
-# 2. Generate and verify SHA-256 manifest (including the executed script)
-(cd "$PROBE_DIR" && { echo "probe_schema_v2.mjs"; find raw logs -type f | sort; } | xargs sha256sum > hashes/SHA256SUMS && sha256sum -c hashes/SHA256SUMS)
+# 2. Single-subshell SHA-256 manifest generation and verification (fails closed on missing/empty dirs)
+(
+  set -euo pipefail
+  cd "$PROBE_DIR"
+  test -f "probe_schema_v2.mjs" || { echo "HASH_FAIL: probe_schema_v2.mjs missing" >&2; exit 1; }
+  test -d "raw" && test -d "logs" && test -d "hashes" || { echo "HASH_FAIL: required evidence directories missing" >&2; exit 1; }
+  EVIDENCE_FILES="$(find raw logs -type f | sort)"
+  test -n "$EVIDENCE_FILES" || { echo "HASH_FAIL: no evidence files under raw/ or logs/" >&2; exit 1; }
+  {
+    printf '%s\n' "probe_schema_v2.mjs"
+    printf '%s\n' "$EVIDENCE_FILES"
+  } | while IFS= read -r f; do
+    sha256sum -- "$f"
+  done > hashes/SHA256SUMS
+  sha256sum -c hashes/SHA256SUMS
+)
 ```
 
 ---
 
 ## 6. Post-Probe Review Boundary
 
-After Phase 3 reports `REDACTION_CLEAN` and `SHA256SUMS` verifies cleanly, review `logs/probe-summary.json` offline to compare the observed `getProgramAccountsV2` envelope (`accounts_location`, `context_location`, `observed_context_slot`, `paginationKey` location/type, `sample_account_shape`) against `scripts/d1/ext01_offline_validator.mjs` and `EXT-01-operator-runbook.md` before deciding whether the separate December 14 EXT-01 window requires any pre-window adjustment.
+After Phase 3 reports `REDACTION_CLEAN` and `SHA256SUMS` verifies cleanly, review `logs/probe-summary.json` offline to compare the observed `getProgramAccountsV2` envelope (`accounts_location`, `context_location`, `observed_context_slot`, `paginationKey_location`, `paginationKey_at_result_value`, `paginationKey_at_result_top`, `sample_account_shape`) against `scripts/d1/ext01_offline_validator.mjs` and `EXT-01-operator-runbook.md` before deciding whether the separate December 14 EXT-01 window requires any pre-window adjustment.
