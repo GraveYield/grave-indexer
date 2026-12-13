@@ -8,7 +8,7 @@
 
 ## 1. Outcome
 
-The Dec 13 supplemental schema-probe rehearsal did not reach the RPC stage. The operator stopped before the approved window closed because the local runtime/filesystem preflight and evidence metadata write had not been completed.
+The Dec 13 supplemental schema-probe rehearsal ended without reaching the RPC stage. The local runtime/filesystem preflight and evidence metadata write remained incomplete.
 
 **No Mainnet JSON-RPC request was sent.** There is no provider response, schema sample, or pagination result from this rehearsal. This record does not establish schema acceptance, pagination correctness, or EXT-01 readiness.
 
