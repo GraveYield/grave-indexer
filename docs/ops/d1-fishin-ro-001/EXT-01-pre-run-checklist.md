@@ -18,13 +18,14 @@
 
 ## 2. Repository & Code Revision Verification (Two-Revision Distinction)
 
-- [ ] **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214`.
-- [ ] **Current validator implementation revision (`validator_implementation_commit_sha`):** `6c71621e3423293c2d2ff8c271aa42477e595a94` (prior expired-window revision; per `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-02` §4, a separate owner-approved validator PR updating `WINDOW_START_UTC`/`WINDOW_END_UTC` to `2026-12-14T18:00:00Z`/`2026-12-14T19:00:00Z` must be merged and its commit SHA pinned here before execution).
+- [ ] **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `6c71621e3423293c2d2ff8c271aa42477e595a94` (prior expired-window revision).
+- [ ] **Current validator implementation revision (`validator_implementation_commit_sha`):** Merged commit SHA of the separate owner-approved Amendment 02 validator PR (updating `WINDOW_START_UTC`/`WINDOW_END_UTC` to `2026-12-14T18:00:00Z`/`2026-12-14T19:00:00Z` per `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-02` §4); record this SHA in `reports/manifest.json`.
 - [ ] **Execution checkout revision (`execution_checkout_commit_sha`):** Record the actual runtime `git rev-parse HEAD` and `git branch --show-current` in `reports/manifest.json`.
-- [ ] **Ancestor & validator immutability check:**
+- [ ] **Ancestor & validator immutability check (using the new merged Amendment 02 validator commit SHA, not `6c71621e3423293c2d2ff8c271aa42477e595a94`):**
   ```bash
-  git merge-base --is-ancestor 6c71621e3423293c2d2ff8c271aa42477e595a94 HEAD
-  git diff --quiet 6c71621e3423293c2d2ff8c271aa42477e595a94 HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
+  VALIDATOR_SHA="<MERGED_AMENDMENT_02_VALIDATOR_COMMIT_SHA>"
+  git merge-base --is-ancestor "$VALIDATOR_SHA" HEAD
+  git diff --quiet "$VALIDATOR_SHA" HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
   ```
 - [ ] `GraveYield/graveyield-protocol` reference baseline recorded (`main @ b7291c5ad2c101e4ef9ed23a02bace33f5a7b9fb`, PR #155).
 - [ ] Confirm `git status` is clean and no evidence output directory resides inside a git-tracked path.

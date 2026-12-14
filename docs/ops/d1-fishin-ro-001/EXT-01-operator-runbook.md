@@ -19,13 +19,14 @@
 
 Complete before `2026-12-14T18:00:00Z` from the `GraveYield/grave-indexer` repository root:
 1. Verify and record `GraveYield/grave-indexer` revisions using the two-revision distinction:
-   - **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `ab17f4e3d589c5d3ab6fe40ba3fe070c4081c214`.
-   - **Current validator implementation revision (`validator_implementation_commit_sha`):** `6c71621e3423293c2d2ff8c271aa42477e595a94` (prior expired-window revision; per `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-02` §4, a separate owner-approved validator PR updating `WINDOW_START_UTC`/`WINDOW_END_UTC` to `2026-12-14T18:00:00Z`/`2026-12-14T19:00:00Z` must be merged and pinned before starting Phase 2).
+   - **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `6c71621e3423293c2d2ff8c271aa42477e595a94` (prior expired-window revision).
+   - **Current validator implementation revision (`validator_implementation_commit_sha`):** The merged commit SHA of the separate owner-approved Amendment 02 validator PR (updating `WINDOW_START_UTC`/`WINDOW_END_UTC` to `2026-12-14T18:00:00Z`/`2026-12-14T19:00:00Z` per `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-02` §4), recorded in `reports/manifest.json`. Do **not** use `6c71621e3423293c2d2ff8c271aa42477e595a94` as `VALIDATOR_SHA` for the rescheduled run.
    - **Execution checkout revision (`execution_checkout_commit_sha`):** The actual `git rev-parse HEAD` at the time of the EXT-01 operation, recorded at runtime in `reports/manifest.json` alongside `git branch --show-current`.
-   - Verify before starting that the pinned implementation commit is an ancestor of `HEAD` and that neither validator file has changed since that commit:
+   - Verify before starting that the new merged Amendment 02 validator commit (`VALIDATOR_SHA`) is an ancestor of `HEAD` and that neither validator file has changed since that commit:
      ```bash
-     git merge-base --is-ancestor 6c71621e3423293c2d2ff8c271aa42477e595a94 HEAD
-     git diff --quiet 6c71621e3423293c2d2ff8c271aa42477e595a94 HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
+     VALIDATOR_SHA="<MERGED_AMENDMENT_02_VALIDATOR_COMMIT_SHA>"
+     git merge-base --is-ancestor "$VALIDATOR_SHA" HEAD
+     git diff --quiet "$VALIDATOR_SHA" HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
      ```
 2. Create an isolated evidence directory outside any git repo:
    ```bash
@@ -150,7 +151,7 @@ Immediately after `paginationKey === null` (and strictly before `2026-12-14T19:0
 
 ## Phase 8 — Manifest Completion
 
-1. Populate `reports/manifest.json` from `docs/ops/d1-fishin-ro-001/EXT-01-evidence-manifest.template.json` (recording `prior_validator_implementation_commit_sha`, pinned `validator_implementation_commit_sha`, runtime `execution_checkout_commit_sha`, `provider_identity`, `evidence_guarantees`, and leaving any uncollected fields explicitly marked `NOT COLLECTED`).
+1. Populate `reports/manifest.json` from `docs/ops/d1-fishin-ro-001/EXT-01-evidence-manifest.template.json` (recording `prior_validator_implementation_commit_sha` = `6c71621e3423293c2d2ff8c271aa42477e595a94`, `validator_implementation_commit_sha` = the merged Amendment 02 validator PR commit SHA used in Phase 1, runtime `execution_checkout_commit_sha`, `provider_identity`, `evidence_guarantees`, and leaving any uncollected fields explicitly marked `NOT COLLECTED`).
 2. Re-run the safe redaction scanner (§1.5) and deterministic `SHA256SUMS` generator/verifier (§1.6) in `EXT-01-evidence-handling.md` after writing `reports/manifest.json`.
 
 ---
