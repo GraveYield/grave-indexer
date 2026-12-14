@@ -19,11 +19,11 @@
 ## 2. Repository & Code Revision Verification (Two-Revision Distinction)
 
 - [ ] **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `6c71621e3423293c2d2ff8c271aa42477e595a94` (prior expired-window revision).
-- [ ] **Current validator implementation revision (`validator_implementation_commit_sha`):** Merged commit SHA of the separate owner-approved Amendment 03 validator PR (updating `WINDOW_START_UTC`/`WINDOW_END_UTC` to `2026-12-15T06:00:00Z`/`2026-12-15T07:00:00Z` per `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-03` §4); record this SHA in `reports/manifest.json`.
+- [ ] **Current validator implementation revision (`validator_implementation_commit_sha`):** `53017799432fe742c1876e0abc2ac04878118768` (merged PR #49, updating `WINDOW_START_UTC`/`WINDOW_END_UTC` to `2026-12-15T06:00:00Z`/`2026-12-15T07:00:00Z` per `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-03` §4); record this SHA in `reports/manifest.json`.
 - [ ] **Execution checkout revision (`execution_checkout_commit_sha`):** Record the actual runtime `git rev-parse HEAD` and `git branch --show-current` in `reports/manifest.json`.
 - [ ] **Ancestor & validator immutability check (using the new merged Amendment 03 validator commit SHA, not `6c71621e3423293c2d2ff8c271aa42477e595a94`):**
   ```bash
-  VALIDATOR_SHA="<MERGED_AMENDMENT_03_VALIDATOR_COMMIT_SHA>"
+  VALIDATOR_SHA="53017799432fe742c1876e0abc2ac04878118768"
   git merge-base --is-ancestor "$VALIDATOR_SHA" HEAD
   git diff --quiet "$VALIDATOR_SHA" HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
   ```
