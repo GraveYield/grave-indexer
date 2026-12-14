@@ -5,8 +5,8 @@
   "parent_authorization_id": "D-1-FISHIN-RO-001",
   "operator": "sethoshi18",
   "execution_environment": "owner-controlled Termux workspace",
-  "approved_window_utc": "2026-12-14T18:00:00Z/2026-12-14T19:00:00Z",
-  "approved_window_boundary_semantics": "inclusive start (2026-12-14T18:00:00Z), exclusive hard expiration (2026-12-14T19:00:00Z)",
+  "approved_window_utc": "2026-12-15T06:00:00Z/2026-12-15T07:00:00Z",
+  "approved_window_boundary_semantics": "inclusive start (2026-12-15T06:00:00Z), exclusive hard expiration (2026-12-15T07:00:00Z)",
   "utc_collection_started": "PENDING",
   "utc_collection_completed": "PENDING",
   "repositories": {
@@ -14,7 +14,7 @@
       "repo": "GraveYield/grave-indexer",
       "branch": "NOT COLLECTED",
       "prior_validator_implementation_commit_sha": "6c71621e3423293c2d2ff8c271aa42477e595a94",
-      "validator_implementation_commit_sha": "PENDING — RECORD MERGED AMENDMENT 02 VALIDATOR PR COMMIT SHA",
+      "validator_implementation_commit_sha": "PENDING — RECORD MERGED AMENDMENT 03 VALIDATOR PR COMMIT SHA",
       "execution_checkout_commit_sha": "NOT COLLECTED",
       "validator_files_unchanged_since_implementation": "NOT COLLECTED"
     },
