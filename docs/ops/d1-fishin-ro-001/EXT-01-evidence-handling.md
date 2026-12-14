@@ -2,14 +2,14 @@
 
 ## 1. Local Preservation Rules (Termux Workspace)
 
-1. **Isolated directory:** Store all run outputs outside any git repository working tree (e.g. `~/ext01-evidence/2026-12-14-run/{raw,logs,reports,hashes}`). Never commit raw Mainnet evidence or run logs into `GraveYield/grave-indexer` or `GraveYield/graveyield-protocol`.
+1. **Isolated directory:** Store all run outputs outside any git repository working tree (e.g. `~/ext01-evidence/2026-12-15-run/{raw,logs,reports,hashes}`). Never commit raw Mainnet evidence or run logs into `GraveYield/grave-indexer` or `GraveYield/graveyield-protocol`.
 2. **Mandatory redaction before disk write:** Strip all endpoint URLs, API keys, query strings, bearer tokens, and authorization headers from every raw request/response file, log, and report. Identify the endpoint solely by its secret reference name `SNAPSHOTTER_RPC_URL` and its non-secret bare lowercase hostname (`provider_identity.endpoint_hostname: "mainnet.helius-rpc.com"`, `provider_identity.hostname_approval_ref: "D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01"`).
 3. **Complete provenance, timestamps, structured genesis, canonical requests & evidence binding:** Ensure `reports/bundle.json` and `reports/manifest.json` record:
    - `authorization_id: "D-1-FISHIN-RO-001-EXT-01"`, `operator: "sethoshi18"`, and `execution_environment: "owner-controlled Termux workspace"`.
    - `provider_identity` (`provider: "helius"`, `endpoint_secret_ref: "SNAPSHOTTER_RPC_URL"`, `classification_method: "hostname_allowlist"`, `endpoint_hostname: "mainnet.helius-rpc.com"`, `hostname_approval_ref: "D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01"`) — strictly distinct from Mainnet-Beta `getGenesisHash` (cluster identity).
    - `config.endpoint_secret_ref: "SNAPSHOTTER_RPC_URL"`, `config.encoding: "base64"`, `config.pagination_limits_approval_ref: "D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01"` (owner-approved `limit = 1000`, `max_pages = 20`), and standardized `anchor_provenance` derived solely from `initial_supply.result.context.slot`.
-   - Structured `genesis_hash` operation evidence (`request: { provider: "helius", method: "getGenesisHash" }`, explicit numeric `httpStatus: 200`, valid Gregorian UTC `request_timestamp_utc` / `response_timestamp_utc` inside `[2026-12-14T18:00:00Z, 2026-12-14T19:00:00Z)` preceding `initial_supply`, and `result: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"`). Plain-string `genesis_hash` is rejected fail-closed.
-   - Canonical redacted `request` objects (no legacy aliases), explicit numeric `httpStatus: 200`, and real-calendar monotonic UTC `request_timestamp_utc` / `response_timestamp_utc` within `[2026-12-14T18:00:00Z, 2026-12-14T19:00:00Z)` on `genesis_hash`, `initial_supply`, every `getProgramAccountsV2` page (including `encoding: "base64"` and `paginationKey`), and `final_supply` (including `minContextSlot`).
+   - Structured `genesis_hash` operation evidence (`request: { provider: "helius", method: "getGenesisHash" }`, explicit numeric `httpStatus: 200`, valid Gregorian UTC `request_timestamp_utc` / `response_timestamp_utc` inside `[2026-12-15T06:00:00Z, 2026-12-15T07:00:00Z)` preceding `initial_supply`, and `result: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"`). Plain-string `genesis_hash` is rejected fail-closed.
+   - Canonical redacted `request` objects (no legacy aliases), explicit numeric `httpStatus: 200`, and real-calendar monotonic UTC `request_timestamp_utc` / `response_timestamp_utc` within `[2026-12-15T06:00:00Z, 2026-12-15T07:00:00Z)` on `genesis_hash`, `initial_supply`, every `getProgramAccountsV2` page (including `encoding: "base64"` and `paginationKey`), and `final_supply` (including `minContextSlot`).
    - `evidence_binding` mapping `sha256sums_file`, `bundle_file` (the exact `--input` file, e.g. `reports/bundle.json`), `genesis_file`, `initial_supply_file`, `page_files`, `final_supply_file`, `request_capture_mode` (`"CAPTURED_SANITIZED_ARTIFACTS"` or `"OPERATOR_RECORDED_ONLY"`), and (when captured) `request_files` (`genesis_file`, `initial_supply_file`, `page_files`, `final_supply_file`) so `ext01_offline_validator.mjs --evidence-dir` can verify file integrity against `hashes/SHA256SUMS` and payload/request-artifact consistency.
 4. **Sanitized request artifact schema (when `request_capture_mode === "CAPTURED_SANITIZED_ARTIFACTS"`):**
    - Preserve one sanitized JSON request artifact per operation (`raw/00_genesis_hash.request.json`, `raw/01_initial_supply.request.json`, `raw/page_<p>.request.json`, `raw/99_final_supply.request.json`) directly from the request-construction path with **zero endpoint URLs, API keys, authorization headers, or credentials**.
@@ -62,7 +62,7 @@
      console.error(`REDACTION_SCAN_ERROR: ${err.message}`);
      process.exit(1);
    }
-   ' ~/ext01-evidence/2026-12-14-run
+   ' ~/ext01-evidence/2026-12-15-run
    ```
 6. **Robust, deterministic SHA-256 hashing (handles empty directories cleanly; never self-hashes):**
    Do **not** use unguarded shell globs (`sha256sum raw/* logs/* reports/*`), which fail when a directory is empty (e.g. during an early-stop or blocked run) or depend on shell locale ordering. Generate `hashes/SHA256SUMS` deterministically across `raw/`, `logs/`, and `reports/` (including `reports/bundle.json` and any sanitized `raw/*.request.json` files, never hashing `hashes/SHA256SUMS` into itself, and failing closed on symlinks, missing root, unreadable files, or zero total files), then verify from the evidence root with `sha256sum -c`:
@@ -101,7 +101,7 @@
      console.error(`HASH_ERROR: ${err.message}`);
      process.exit(1);
    }
-   ' ~/ext01-evidence/2026-12-14-run && (cd ~/ext01-evidence/2026-12-14-run && sha256sum -c hashes/SHA256SUMS)
+   ' ~/ext01-evidence/2026-12-15-run && (cd ~/ext01-evidence/2026-12-15-run && sha256sum -c hashes/SHA256SUMS)
    ```
 
 ## 2. Evidence Integrity Scope vs. Unverified Authenticity Ceiling
@@ -109,8 +109,8 @@
 - **Bound integrity validation (`--evidence-dir`):** Run the offline validator with `--input` and `--evidence-dir` so it verifies `hashes/SHA256SUMS` digests for the **exact `--input` bundle (`reports/bundle.json`)**, raw response JSON files (`raw/00_genesis_hash.json`, `raw/01_initial_supply.json`, `raw/page_<p>.json`, `raw/99_final_supply.json`), and (when captured) sanitized request artifacts (`raw/*.request.json`), and checks payload equality against `reports/bundle.json`:
   ```bash
   node scripts/d1/ext01_offline_validator.mjs \
-    --input ~/ext01-evidence/2026-12-14-run/reports/bundle.json \
-    --evidence-dir ~/ext01-evidence/2026-12-14-run
+    --input ~/ext01-evidence/2026-12-15-run/reports/bundle.json \
+    --evidence-dir ~/ext01-evidence/2026-12-15-run
   ```
 - **What `--evidence-dir` proves (integrity only):**
   - `file_integrity_against_supplied_manifest: "VERIFIED"` — the supplied files (including the exact parsed `--input` bundle) match the digests in the supplied `hashes/SHA256SUMS` manifest without symlink escape, path traversal, or duplicate/ambiguous entries.
