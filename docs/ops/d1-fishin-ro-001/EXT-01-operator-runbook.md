@@ -20,11 +20,11 @@
 Complete before `2026-12-15T06:00:00Z` from the `GraveYield/grave-indexer` repository root:
 1. Verify and record `GraveYield/grave-indexer` revisions using the two-revision distinction:
    - **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `6c71621e3423293c2d2ff8c271aa42477e595a94` (prior expired-window revision).
-   - **Current validator implementation revision (`validator_implementation_commit_sha`):** The merged commit SHA of the separate owner-approved Amendment 03 validator PR (updating `WINDOW_START_UTC`/`WINDOW_END_UTC` to `2026-12-15T06:00:00Z`/`2026-12-15T07:00:00Z` per `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-03` §4), recorded in `reports/manifest.json`. Do **not** use `6c71621e3423293c2d2ff8c271aa42477e595a94` as `VALIDATOR_SHA` for the rescheduled run.
+   - **Current validator implementation revision (`validator_implementation_commit_sha`):** `53017799432fe742c1876e0abc2ac04878118768` (merged PR #49, updating `WINDOW_START_UTC`/`WINDOW_END_UTC` to `2026-12-15T06:00:00Z`/`2026-12-15T07:00:00Z` per `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-03` §4), recorded in `reports/manifest.json`. Do **not** use `6c71621e3423293c2d2ff8c271aa42477e595a94` as `VALIDATOR_SHA` for the rescheduled run.
    - **Execution checkout revision (`execution_checkout_commit_sha`):** The actual `git rev-parse HEAD` at the time of the EXT-01 operation, recorded at runtime in `reports/manifest.json` alongside `git branch --show-current`.
    - Verify before starting that the new merged Amendment 03 validator commit (`VALIDATOR_SHA`) is an ancestor of `HEAD` and that neither validator file has changed since that commit:
      ```bash
-     VALIDATOR_SHA="<MERGED_AMENDMENT_03_VALIDATOR_COMMIT_SHA>"
+     VALIDATOR_SHA="53017799432fe742c1876e0abc2ac04878118768"
      git merge-base --is-ancestor "$VALIDATOR_SHA" HEAD
      git diff --quiet "$VALIDATOR_SHA" HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
      ```
@@ -151,7 +151,7 @@ Immediately after `paginationKey === null` (and strictly before `2026-12-15T07:0
 
 ## Phase 8 — Manifest Completion
 
-1. Populate `reports/manifest.json` from `docs/ops/d1-fishin-ro-001/EXT-01-evidence-manifest.template.json` (recording `prior_validator_implementation_commit_sha` = `6c71621e3423293c2d2ff8c271aa42477e595a94`, `validator_implementation_commit_sha` = the merged Amendment 03 validator PR commit SHA used in Phase 1, runtime `execution_checkout_commit_sha`, `provider_identity`, `evidence_guarantees`, and leaving any uncollected fields explicitly marked `NOT COLLECTED`).
+1. Populate `reports/manifest.json` from `docs/ops/d1-fishin-ro-001/EXT-01-evidence-manifest.template.json` (recording `prior_validator_implementation_commit_sha` = `6c71621e3423293c2d2ff8c271aa42477e595a94`, `validator_implementation_commit_sha` = `53017799432fe742c1876e0abc2ac04878118768` (merged PR #49, verified in Phase 1), runtime `execution_checkout_commit_sha`, `provider_identity`, `evidence_guarantees`, and leaving any uncollected fields explicitly marked `NOT COLLECTED`).
 2. Re-run the safe redaction scanner (§1.5) and deterministic `SHA256SUMS` generator/verifier (§1.6) in `EXT-01-evidence-handling.md` after writing `reports/manifest.json`.
 
 ---

@@ -14,7 +14,7 @@
       "repo": "GraveYield/grave-indexer",
       "branch": "NOT COLLECTED",
       "prior_validator_implementation_commit_sha": "6c71621e3423293c2d2ff8c271aa42477e595a94",
-      "validator_implementation_commit_sha": "PENDING — RECORD MERGED AMENDMENT 03 VALIDATOR PR COMMIT SHA",
+      "validator_implementation_commit_sha": "53017799432fe742c1876e0abc2ac04878118768",
       "execution_checkout_commit_sha": "NOT COLLECTED",
       "validator_files_unchanged_since_implementation": "NOT COLLECTED"
     },
