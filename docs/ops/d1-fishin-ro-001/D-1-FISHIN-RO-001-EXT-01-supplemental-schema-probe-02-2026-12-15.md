@@ -25,10 +25,17 @@
 | **Authorization Status** | **`APPROVED BY OWNER (sethoshi18)`** |
 | **Probe Execution Status** | **`PREPARED — NOT EXECUTED`** (approved for execution only inside the window below; zero RPC calls initiated) |
 | **Approved Execution Date** | Tuesday, December 15, 2026 |
-| **Approved Execution Window** | **`05:00–05:15 UTC`** (**`13:00–13:15 PHT`**) — inclusive start `2026-12-15T05:00:00Z`, exclusive hard expiration `2026-12-15T05:15:00Z` |
-| **Separation from EXT-01** | Separate from Amendment 03's EXT-01 window (`2026-12-15 06:00–07:00 UTC` / `14:00–15:00 PHT`), leaving 45 minutes for offline schema review before EXT-01 opens |
+| **Approved Probe Window** | **`05:00–05:15 UTC`** (**`13:00–13:15 PHT`** / **`1:00–1:15 PM PHT`**) — inclusive start `2026-12-15T05:00:00Z`, exclusive hard expiration `2026-12-15T05:15:00Z` |
+| **Offline Evidence Review Window** | **`05:15–06:00 UTC`** (**`13:15–14:00 PHT`** / **`1:15–2:00 PM PHT`**) — offline evidence handling, redaction, hashing, validation, and review after probe requests stop |
+| **Conditional EXT-01 Window (Separate Authorization)** | **`06:00–07:00 UTC`** (**`14:00–15:00 PHT`** / **`2:00–3:00 PM PHT`**) — inclusive `2026-12-15T06:00:00Z`, exclusive `2026-12-15T07:00:00Z` (Amendment 03 / PR #49); **conditional** on completed offline probe review and all applicable execution gates |
 
 **Distinction between approval and execution:** Owner approval of `D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02` authorizes **only** the narrow three-request read-only probe inside the approved window above. The probe remains **`PREPARED — NOT EXECUTED`**; no RPC request has been sent, and this record must not be cited as execution evidence or completion.
+
+**Settled Operational Sequence & Conditional EXT-01 Gate:**
+1. The supplemental schema probe is authorized strictly for `05:00–05:15 UTC` (`1:00–1:15 PM PHT`) within its bounded read-only scope; no later than `2026-12-15T05:15:00Z` (`1:15 PM PHT`), the operator must stop issuing probe requests.
+2. From `05:15–06:00 UTC` (`1:15–2:00 PM PHT`), the operator performs offline evidence handling, validation, and review.
+3. EXT-01 may proceed during `06:00–07:00 UTC` (`2:00–3:00 PM PHT`) **only if** the probe evidence has been reviewed and all applicable acceptance conditions and execution gates are satisfied.
+4. If the probe is `INCONCLUSIVE`, `BLOCKED`, fails its checks, or offline review is incomplete, **EXT-01 must remain on hold (`BLOCKED`)**. The Amendment 03 EXT-01 window must **not** be treated as automatic or unconditional permission to proceed regardless of probe results, and probe completion/review is a prerequisite rather than a substitute for any other required authorization or execution gate.
 
 ---
 

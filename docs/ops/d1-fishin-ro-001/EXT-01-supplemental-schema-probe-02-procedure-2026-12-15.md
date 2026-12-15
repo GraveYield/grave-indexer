@@ -4,9 +4,11 @@
 - **Authorization Status:** **`APPROVED BY OWNER (sethoshi18)`**
 - **Probe Execution Status:** **`PREPARED — NOT EXECUTED`** (owner-approved, not yet executed; zero RPC calls initiated)
 - **Designated Operator:** `sethoshi18` (`owner-controlled Termux workspace`)
-- **Approved Window:** `2026-12-15 05:00–05:15 UTC` (`13:00–13:15 PHT`) — inclusive start `2026-12-15T05:00:00Z`, exclusive expiration `2026-12-15T05:15:00Z`
+- **Approved Probe Window:** `2026-12-15 05:00–05:15 UTC` (`13:00–13:15 PHT` / `1:00–1:15 PM PHT`) — inclusive start `2026-12-15T05:00:00Z`, exclusive hard expiration `2026-12-15T05:15:00Z`
+- **Offline Evidence Review Window:** `2026-12-15 05:15–06:00 UTC` (`13:15–14:00 PHT` / `1:15–2:00 PM PHT`)
+- **Conditional EXT-01 Window (Separate Authorization):** `2026-12-15 06:00–07:00 UTC` (`14:00–15:00 PHT` / `2:00–3:00 PM PHT`; inclusive `2026-12-15T06:00:00Z`, exclusive `2026-12-15T07:00:00Z` per Amendment 03 / PR #49) — conditional on completed offline probe review and all applicable execution gates
 
-> **Hard Execution Gate:** `D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02` is approved by `sethoshi18` strictly for the window above, and remains **`PREPARED — NOT EXECUTED`**. Do **not** execute Phase 2 (live RPC requests) outside `[2026-12-15T05:00:00Z, 2026-12-15T05:15:00Z)` or without completing all Phase 1 local preflight checks. This procedure authorizes **zero** EXT-01 enumeration pages, **zero** retries, **zero** alternate providers or methods, and **zero** state-changing actions.
+> **Hard Execution Gate:** `D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02` is approved by `sethoshi18` strictly for the probe window above, and remains **`PREPARED — NOT EXECUTED`**. Do **not** execute Phase 2 (live RPC requests) outside `[2026-12-15T05:00:00Z, 2026-12-15T05:15:00Z)` or without completing all Phase 1 local preflight checks; no later than `2026-12-15T05:15:00Z` (`1:15 PM PHT`), stop issuing probe requests and begin Phase 3 offline review (`05:15–06:00 UTC` / `1:15–2:00 PM PHT`). This procedure authorizes **zero** EXT-01 enumeration pages, **zero** retries, **zero** alternate providers or methods, and **zero** state-changing actions, and the Amendment 03 EXT-01 window (`06:00–07:00 UTC` / `2:00–3:00 PM PHT`) is **not** automatic permission to proceed regardless of probe results.
 
 ---
 
@@ -143,7 +145,7 @@ Each of the three steps must be saved to its own JSON record file (`raw/00_genes
 
 ---
 
-## Phase 3 — Offline Validation, Redaction & Hashing (Zero Network Calls)
+## Phase 3 — Offline Evidence Review, Validation, Redaction & Hashing (`05:15–06:00 UTC` / `1:15–2:00 PM PHT`; Zero Network Calls)
 
 ### 3.1 Fail-Closed Redaction Scan
 Run the exact Node redaction scanner from `docs/ops/d1-fishin-ro-001/EXT-01-evidence-handling.md` §1.5 against `$PROBE_DIR` and confirm `REDACTION_CLEAN` (zero URLs, API keys, tokens, or credentials).
@@ -181,6 +183,11 @@ Write the offline inspection output to `$PROBE_DIR/reports/probe-summary.json` w
 
 ### 3.3 Deterministic SHA-256 Manifest
 Run the empty-dir-safe `SHA256SUMS` generator and `sha256sum -c hashes/SHA256SUMS` (`docs/ops/d1-fishin-ro-001/EXT-01-evidence-handling.md` §1.6) after writing `reports/probe-summary.json`.
+
+### 3.4 Conditional Gate to EXT-01 (`06:00–07:00 UTC` / `2:00–3:00 PM PHT`)
+- EXT-01 may proceed during `2026-12-15 06:00–07:00 UTC` (`2:00–3:00 PM PHT`; inclusive `2026-12-15T06:00:00Z`, exclusive `2026-12-15T07:00:00Z`) **only if** Phase 3 offline evidence handling, validation, and review are complete and all applicable acceptance conditions and execution gates are satisfied.
+- If the probe is `INCONCLUSIVE`, `BLOCKED`, fails any check, or offline review is incomplete at `2026-12-15T06:00:00Z` (`2:00 PM PHT`), **EXT-01 must remain on hold (`BLOCKED`)**.
+- The existing Amendment 03 EXT-01 window must **not** be treated as automatic or unconditional permission to proceed regardless of probe results, and probe completion/review is a prerequisite rather than a substitute for any other required authorization or execution gate.
 
 ---
 
