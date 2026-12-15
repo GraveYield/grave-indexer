@@ -54,13 +54,13 @@ This proposed amendment updates **only** the execution window for `D-1-FISHIN-RO
 
 EXT-01 is strictly conditional on completion and offline review of `D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02` (renewed via merged PR #55 to `2026-12-15 16:00–17:00 PHT` / `08:00–09:00 UTC`; status `PREPARED — NOT EXECUTED`).
 
-**Required operational sequence (no step may be skipped, overlapped, or reordered):**
-1. Complete the authorized supplemental schema probe (`D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02`) within its `16:00–17:00 PHT` (`08:00–09:00 UTC`) window.
-2. Complete offline evidence handling, fail-closed redaction scanning, deterministic `SHA256SUMS` hashing, schema inspection, and probe classification (`probe-summary.json`).
-3. Confirm that the probe result satisfies the documented schema prerequisite (`SCHEMA_COMPATIBLE_OBSERVED`; probe review is a prerequisite, not proof of pagination correctness, enumeration completeness, snapshot atomicity, supply reconciliation, or EXT-01 readiness).
-4. Confirm all EXT-01 preflight requirements, including owner-merged and SHA-pinned Amendment 04 validator-window alignment (§5).
-5. Obtain explicit owner authorization approving `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-04` and the `17:00–18:00 PHT` (`09:00–10:00 UTC`) window.
-6. Only if Steps 1–5 are all satisfied may EXT-01 execution begin inside `[2026-12-15T09:00:00Z, 2026-12-15T10:00:00Z)`.
+**Required operational sequence (no step may be skipped, overlapped, or bypassed; neither Probe 02 nor validator alignment may be treated as complete until verified):**
+1. Obtain explicit owner approval of `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-04` for the `17:00–18:00 PHT` (`09:00–10:00 UTC`) window.
+2. Owner-merge the separate Amendment 04 validator alignment PR (`106/106` tests + CI passing) and pin its merged commit SHA (§5).
+3. Complete `D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02` within its `16:00–17:00 PHT` (`08:00–09:00 UTC`) window and complete offline evidence handling, fail-closed redaction scanning, deterministic `SHA256SUMS` hashing, schema inspection, and classification (`probe-summary.json` = `SCHEMA_COMPATIBLE_OBSERVED`; probe review is a prerequisite, not proof of pagination correctness, enumeration completeness, snapshot atomicity, supply reconciliation, or EXT-01 readiness).
+4. Confirm all remaining EXT-01 Phase 1 local preflight requirements.
+5. Reconfirm explicit owner authorization and window validity (`[2026-12-15T09:00:00Z, 2026-12-15T10:00:00Z)`).
+6. Execute EXT-01 only if every gate (Steps 1–5) is verified and satisfied.
 
 **Zero-Buffer Hard Gate:** The proposed EXT-01 start time (`17:00 PHT` / `09:00 UTC`) coincides exactly with the expiration of the renewed Probe 02 window (`17:00 PHT` / `09:00 UTC`). Do **not** assume Probe 02 will finish early enough to allow immediate EXT-01 execution at `17:00 PHT`. If Probe 02, offline evidence review, explicit owner authorization, or validator-window alignment is incomplete at **`17:00 PHT` (`2026-12-15T09:00:00Z`)**, EXT-01 must remain **`BLOCKED`**. Never extend, overlap, or bypass approved windows.
 
