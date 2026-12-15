@@ -2,13 +2,14 @@
 
 - **Authorization Reference:** `D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02` (`docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-supplemental-schema-probe-02-2026-12-15.md`)
 - **Authorization Status:** **`APPROVED BY OWNER (sethoshi18) — WINDOW RENEWED`**
-- **Probe Execution Status:** **`PREPARED — NOT EXECUTED`** (prior `05:00–05:15 UTC` / `13:00–13:15 PHT` window expired without execution; one-shot guard not created; zero RPC calls initiated; no evidence record generated)
+- **Probe Execution Status (Preparation-Time Status):** **`PREPARED — NOT EXECUTED`** (preparation-time status before Probe 02 execution — must not be mistaken for the final Probe 02 outcome; prior `05:00–05:15 UTC` / `13:00–13:15 PHT` window expired without execution; one-shot guard not created; zero RPC calls initiated; no evidence record generated)
+- **Documented Probe 02 Outcome:** **`SCHEMA_COMPATIBLE_OBSERVED`** (with limitations preserved: the sampled page returned zero accounts; account layout and 165-byte SPL Token account checks were not observed; pagination completeness and cursor stability were not tested; full enumeration, supply reconciliation, and EXT-01 readiness were not established)
 - **Designated Operator:** `sethoshi18` (`owner-controlled Termux workspace`)
 - **Renewed Approved Probe Window:** `2026-12-15 08:00–09:00 UTC` (`16:00–17:00 PHT` / `4:00–5:00 PM PHT`) — inclusive start `2026-12-15T08:00:00Z`, exclusive hard expiration `2026-12-15T09:00:00Z`
 - **Offline Evidence Review:** Begins after probe requests stop (no later than `2026-12-15T09:00:00Z` / `17:00 PHT` / `5:00 PM PHT`)
 - **EXT-01 Window Status (Separate Authorization):** Amendment 03's `06:00–07:00 UTC` (`14:00–15:00 PHT`) window precedes this renewed probe and remains **`BLOCKED — NOT EXECUTED`**; separate owner authorization and validator alignment are required for any future EXT-01 window
 
-> **Hard Execution Gate:** `D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02` is renewed by `sethoshi18` strictly for `[2026-12-15T08:00:00Z, 2026-12-15T09:00:00Z)` (`16:00–17:00 PHT` / `4:00–5:00 PM PHT`), and remains **`PREPARED — NOT EXECUTED`**. Do **not** execute Phase 2 (live RPC requests) outside `[2026-12-15T08:00:00Z, 2026-12-15T09:00:00Z)` or without completing all Phase 1 local preflight checks; no later than `2026-12-15T09:00:00Z` (`17:00 PHT` / `5:00 PM PHT`), stop issuing probe requests and begin Phase 3 offline review. This procedure authorizes **zero** EXT-01 enumeration pages, **zero** retries, **zero** alternate providers or methods, and **zero** state-changing actions.
+> **Hard Execution Gate:** `D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02` is renewed by `sethoshi18` strictly for `[2026-12-15T08:00:00Z, 2026-12-15T09:00:00Z)` (`16:00–17:00 PHT` / `4:00–5:00 PM PHT`), and carried preparation-time status **`PREPARED — NOT EXECUTED`** prior to Probe 02 execution (do not mistake this pre-execution status for the documented Probe 02 outcome `SCHEMA_COMPATIBLE_OBSERVED`). Do **not** execute Phase 2 (live RPC requests) outside `[2026-12-15T08:00:00Z, 2026-12-15T09:00:00Z)` or without completing all Phase 1 local preflight checks; no later than `2026-12-15T09:00:00Z` (`17:00 PHT` / `5:00 PM PHT`), stop issuing probe requests and begin Phase 3 offline review. This procedure authorizes **zero** EXT-01 enumeration pages, **zero** retries, **zero** alternate providers or methods, and **zero** state-changing actions.
 
 ---
 
@@ -16,15 +17,16 @@
 
 Complete all checks in a single persistent Termux shell before the approved window opens:
 
-1. **Repository & Amendment 03 Validator Pin Verification** (from `$HOME/grave-indexer` on clean `main`):
+1. **Repository & Amendment 04 Validator Pin Verification** (from `$HOME/grave-indexer` on clean `main`):
    ```bash
    git status --short
-   VALIDATOR_SHA="53017799432fe742c1876e0abc2ac04878118768"
+   test "$(git branch --show-current)" = "main"
+   VALIDATOR_SHA="017f013b89905af153ed9213234d6777f0c2d586"
    git merge-base --is-ancestor "$VALIDATOR_SHA" HEAD
    git diff --quiet "$VALIDATOR_SHA" HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
    sha256sum scripts/d1/ext01_offline_validator.mjs
    ```
-   Confirm `git status --short` is empty, both git checks exit `0`, and the SHA-256 of `scripts/d1/ext01_offline_validator.mjs` equals `07f84360346db9f8b8516bac1ecd9d43f3f0e4625ce7f5aa8898458210cfd527`.
+   Confirm `git status --short` is empty, both git checks exit `0`, and the SHA-256 of `scripts/d1/ext01_offline_validator.mjs` equals `3409d73fdd7ae8252fad83491e89f028c506256e648a1085c600b9841eeeb122`.
 2. **Fresh Isolated Evidence Directory (Outside Any Git Repo):**
    ```bash
    export PROBE_DIR="$HOME/ext01-evidence/D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02-$(date -u +%Y%m%dT%H%M%SZ)"
@@ -179,7 +181,7 @@ Evaluate the saved `.record.json` files offline using these exact paths (keeping
 
 Write the offline inspection output to `$PROBE_DIR/reports/probe-summary.json` with classification `SCHEMA_COMPATIBLE_OBSERVED`, `INCONCLUSIVE`, or `BLOCKED` (never `VERIFIED` or `EXT-01 READY`).
 
-*(Note: Do **not** run `scripts/d1/ext01_offline_validator.mjs` as a pass/fail gate on probe evidence; that validator enforces the Amendment 03 EXT-01 window `06:00–07:00 UTC`, `limit: 1000`, `paginationKey === null`, and `final_supply` reconciliation.)*
+*(Note: Do **not** run `scripts/d1/ext01_offline_validator.mjs` as a pass/fail gate on probe evidence. The validator is aligned to Amendment 04's proposed EXT-01 window (`2026-12-15T10:00:00Z` inclusive to `2026-12-15T11:00:00Z` exclusive / 6:00–7:00 PM PHT), and enforces `limit: 1000`, pagination cursor-chain validation (initial request cursor omitted or null; subsequent pages must use the exact preceding nonterminal cursor; terminal completion requires `paginationKey === null` with no trailing pages), and final-supply reconciliation. Amendment 04 remains `PROPOSED — PENDING EXPLICIT OWNER APPROVAL`; validator alignment does not authorize EXT-01 execution.)*
 
 ### 3.3 Deterministic SHA-256 Manifest
 Run the empty-dir-safe `SHA256SUMS` generator and `sha256sum -c hashes/SHA256SUMS` (`docs/ops/d1-fishin-ro-001/EXT-01-evidence-handling.md` §1.6) after writing `reports/probe-summary.json`.
@@ -203,6 +205,6 @@ Run the empty-dir-safe `SHA256SUMS` generator and `sha256sum -c hashes/SHA256SUM
 - `hashes/SHA256SUMS`
 
 ### Pre-Execution Status & Remaining Prerequisites
-1. **Renewed Owner Authorization Complete:** `D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02` is renewed by `sethoshi18` for `2026-12-15 08:00–09:00 UTC` (`16:00–17:00 PHT` / `4:00–5:00 PM PHT`); prior `05:00–05:15 UTC` (`13:00–13:15 PHT`) window expired without guard creation, RPC calls, or evidence records. Probe status remains **`PREPARED — NOT EXECUTED`**.
+1. **Renewed Owner Authorization Complete (Preparation-Time Status):** `D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02` is renewed by `sethoshi18` for `2026-12-15 08:00–09:00 UTC` (`16:00–17:00 PHT` / `4:00–5:00 PM PHT`); prior `05:00–05:15 UTC` (`13:00–13:15 PHT`) window expired without guard creation, RPC calls, or evidence records. Pre-execution probe status was **`PREPARED — NOT EXECUTED`** (a preparation-time status only; the documented Probe 02 outcome is **`SCHEMA_COMPATIBLE_OBSERVED`**, with zero accounts returned on the sampled page, account layout and 165-byte SPL Token checks not observed, pagination completeness and cursor stability not tested, and full enumeration, supply reconciliation, and EXT-01 readiness not established).
 2. **Environment Inheritance Fix Verified Offline:** `PROBE_DIR` was exported (`export PROBE_DIR="..."`) and a subsequent Node check confirmed both `PROBE_DIR` and `SNAPSHOTTER_RPC_URL` (`mainnet.helius-rpc.com`) are visible to Node.
 3. **Pre-Window Local Preflight Check:** Before `2026-12-15T08:00:00Z` (`16:00 PHT`), confirm clean `main`, exported `PROBE_DIR` and `SNAPSHOTTER_RPC_URL`, non-existent `logs/one-shot.guard`, and valid `logs/env-versions.txt` in the active Termux shell.
