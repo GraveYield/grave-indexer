@@ -146,8 +146,8 @@ function makeValidBundle({
     : [
         {
           request: makePageRequest({ anchorSlot, paginationKey: null }),
-          request_timestamp_utc: "2026-12-15T06:02:00Z",
-          response_timestamp_utc: "2026-12-15T06:02:02Z",
+          request_timestamp_utc: "2026-12-15T09:02:00Z",
+          response_timestamp_utc: "2026-12-15T09:02:02Z",
           httpStatus: 200,
           result: {
             context: { slot: anchorSlot + 1 },
@@ -159,8 +159,8 @@ function makeValidBundle({
         },
         {
           request: makePageRequest({ anchorSlot, paginationKey: "cursor_p2" }),
-          request_timestamp_utc: "2026-12-15T06:02:10Z",
-          response_timestamp_utc: "2026-12-15T06:02:12Z",
+          request_timestamp_utc: "2026-12-15T09:02:10Z",
+          response_timestamp_utc: "2026-12-15T09:02:12Z",
           httpStatus: 200,
           result: {
             context: { slot: anchorSlot + 2 },
@@ -203,8 +203,8 @@ function makeValidBundle({
     },
     genesis_hash: {
       request: { provider: EXT01_CONSTANTS.PROVIDER, method: EXT01_CONSTANTS.GENESIS_METHOD },
-      request_timestamp_utc: "2026-12-15T06:00:10Z",
-      response_timestamp_utc: "2026-12-15T06:00:12Z",
+      request_timestamp_utc: "2026-12-15T09:00:10Z",
+      response_timestamp_utc: "2026-12-15T09:00:12Z",
       httpStatus: 200,
       result: genesisHash,
     },
@@ -214,20 +214,20 @@ function makeValidBundle({
       commitment: EXT01_CONSTANTS.COMMITMENT,
       lp_mint: EXT01_CONSTANTS.LP_MINT,
       response_context_slot: anchorSlot,
-      timestamp_utc: "2026-12-15T06:01:00Z",
+      timestamp_utc: "2026-12-15T09:01:00Z",
     },
     initial_supply: {
       request: makeSupplyRequest(),
-      request_timestamp_utc: "2026-12-15T06:00:58Z",
-      response_timestamp_utc: "2026-12-15T06:01:00Z",
+      request_timestamp_utc: "2026-12-15T09:00:58Z",
+      response_timestamp_utc: "2026-12-15T09:01:00Z",
       httpStatus: 200,
       result: { context: { slot: anchorSlot }, value: { amount: totalSupply, decimals: 9 } },
     },
     pages: resolvedPages,
     final_supply: {
       request: makeSupplyRequest({ minContextSlot: anchorSlot }),
-      request_timestamp_utc: "2026-12-15T06:15:00Z",
-      response_timestamp_utc: "2026-12-15T06:15:02Z",
+      request_timestamp_utc: "2026-12-15T09:15:00Z",
+      response_timestamp_utc: "2026-12-15T09:15:02Z",
       httpStatus: 200,
       result: { context: { slot: finalSlot }, value: { amount: totalSupply, decimals: 9 } },
     },
@@ -1274,33 +1274,38 @@ describe("EXT-01 Offline Validator — Finding 1: Authorization, Operator, Envir
     assert.ok(r3.failures.some((f) => f.code === "invalid_execution_environment"));
   });
 
-  test("72. Inclusive window start (06:00:00Z) passes; before 06:00:00Z or at/after 07:00:00Z -> BLOCKED", () => {
+  test("72. Inclusive window start (09:00:00Z) and pre-expiry (09:59:59Z) pass; before 09:00:00Z or at/after 10:00:00Z -> BLOCKED", () => {
     // Exact inclusive start passes
     const bStart = makeValidBundle();
-    bStart.genesis_hash.request_timestamp_utc = "2026-12-15T06:00:00Z";
-    bStart.genesis_hash.response_timestamp_utc = "2026-12-15T06:00:00Z";
-    bStart.initial_supply.request_timestamp_utc = "2026-12-15T06:00:00Z";
-    bStart.initial_supply.response_timestamp_utc = "2026-12-15T06:00:01Z";
-    bStart.anchor_provenance.timestamp_utc = "2026-12-15T06:00:01Z";
+    bStart.genesis_hash.request_timestamp_utc = "2026-12-15T09:00:00Z";
+    bStart.genesis_hash.response_timestamp_utc = "2026-12-15T09:00:00Z";
+    bStart.initial_supply.request_timestamp_utc = "2026-12-15T09:00:00Z";
+    bStart.initial_supply.response_timestamp_utc = "2026-12-15T09:00:01Z";
+    bStart.anchor_provenance.timestamp_utc = "2026-12-15T09:00:01Z";
     assert.equal(validateWithSyntheticGovernance(bStart).classification, "PARTIALLY VERIFIED");
+
+    // 1 second before exclusive expiration -> PARTIALLY VERIFIED
+    const bJustBeforeEnd = makeValidBundle();
+    bJustBeforeEnd.final_supply.response_timestamp_utc = "2026-12-15T09:59:59Z";
+    assert.equal(validateWithSyntheticGovernance(bJustBeforeEnd).classification, "PARTIALLY VERIFIED");
 
     // 1 second before start -> BLOCKED
     const bEarly = makeValidBundle();
-    bEarly.initial_supply.request_timestamp_utc = "2026-12-15T05:59:59Z";
+    bEarly.initial_supply.request_timestamp_utc = "2026-12-15T08:59:59Z";
     const rEarly = validateWithSyntheticGovernance(bEarly);
     assert.equal(rEarly.classification, "BLOCKED");
     assert.ok(rEarly.failures.some((f) => f.code === "outside_execution_window"));
 
-    // Exact expiration 07:00:00Z is exclusive -> BLOCKED
+    // Exact expiration 10:00:00Z is exclusive -> BLOCKED
     const bExactEnd = makeValidBundle();
-    bExactEnd.final_supply.response_timestamp_utc = "2026-12-15T07:00:00Z";
+    bExactEnd.final_supply.response_timestamp_utc = "2026-12-15T10:00:00Z";
     const rExactEnd = validateWithSyntheticGovernance(bExactEnd);
     assert.equal(rExactEnd.classification, "BLOCKED");
     assert.ok(rExactEnd.failures.some((f) => f.code === "outside_execution_window"));
 
     // Page after expiration -> BLOCKED
     const bLatePage = makeValidBundle();
-    bLatePage.pages[1].response_timestamp_utc = "2026-12-15T07:00:01Z";
+    bLatePage.pages[1].response_timestamp_utc = "2026-12-15T10:00:01Z";
     const rLatePage = validateWithSyntheticGovernance(bLatePage);
     assert.equal(rLatePage.classification, "BLOCKED");
     assert.ok(rLatePage.failures.some((f) => f.code === "outside_execution_window"));
@@ -1314,15 +1319,15 @@ describe("EXT-01 Offline Validator — Finding 1: Authorization, Operator, Envir
     assert.ok(r1.failures.some((f) => f.code === "invalid_timestamp"));
 
     const bReversed = makeValidBundle();
-    bReversed.pages[0].request_timestamp_utc = "2026-12-15T06:02:05Z";
-    bReversed.pages[0].response_timestamp_utc = "2026-12-15T06:02:02Z";
+    bReversed.pages[0].request_timestamp_utc = "2026-12-15T09:02:05Z";
+    bReversed.pages[0].response_timestamp_utc = "2026-12-15T09:02:02Z";
     const r2 = validateWithSyntheticGovernance(bReversed);
     assert.equal(r2.classification, "BLOCKED");
     assert.ok(r2.failures.some((f) => f.code === "non_monotonic_timestamp"));
 
     const bOutOfOrder = makeValidBundle();
-    bOutOfOrder.final_supply.request_timestamp_utc = "2026-12-15T06:02:01Z";
-    bOutOfOrder.final_supply.response_timestamp_utc = "2026-12-15T06:02:03Z";
+    bOutOfOrder.final_supply.request_timestamp_utc = "2026-12-15T09:02:01Z";
+    bOutOfOrder.final_supply.response_timestamp_utc = "2026-12-15T09:02:03Z";
     const r3 = validateWithSyntheticGovernance(bOutOfOrder);
     assert.equal(r3.classification, "BLOCKED");
     assert.ok(r3.failures.some((f) => f.code === "non_monotonic_timestamp"));
@@ -1518,7 +1523,7 @@ describe("EXT-01 Offline Validator — Finding 11: Real Calendar UTC Timestamp V
 
     assert.equal(parseStrictUtcTimestampMs("2024-02-29T08:00:00Z"), Date.UTC(2024, 1, 29, 8, 0, 0, 0));
     assert.equal(parseStrictUtcTimestampMs("2028-02-29T08:00:00.25Z"), Date.UTC(2028, 1, 29, 8, 0, 0, 250));
-    assert.equal(parseStrictUtcTimestampMs("2026-12-15T06:00:00Z"), EXT01_CONSTANTS.WINDOW_START_MS);
+    assert.equal(parseStrictUtcTimestampMs("2026-12-15T09:00:00Z"), EXT01_CONSTANTS.WINDOW_START_MS);
   });
 
   test("84. Bundle with impossible calendar timestamp (2026-02-29T08:01:00Z) -> BLOCKED", () => {
@@ -1683,7 +1688,7 @@ describe("EXT-01 Offline Validator — Finding 10: Evidence-to-Bundle Cryptograp
     assert.ok(rGen.failures.some((f) => f.code === "genesis_http_error"));
 
     const bAnchorTs = makeValidBundle();
-    bAnchorTs.anchor_provenance.timestamp_utc = "2026-12-15T06:05:00Z";
+    bAnchorTs.anchor_provenance.timestamp_utc = "2026-12-15T09:05:00Z";
     const rAnchor = validateWithSyntheticGovernance(bAnchorTs);
     assert.equal(rAnchor.classification, "BLOCKED");
     assert.ok(rAnchor.failures.some((f) => f.code === "invalid_anchor_provenance"));
@@ -1954,22 +1959,22 @@ describe("EXT-01 Offline Validator — PR #43 Finding 2: Structured Genesis Oper
     assert.ok(validateWithSyntheticGovernance(bImpossible).failures.some((f) => f.code === "invalid_timestamp"));
 
     const bReqAfterResp = makeValidBundle();
-    bReqAfterResp.genesis_hash.request_timestamp_utc = "2026-12-15T06:00:15Z";
-    bReqAfterResp.genesis_hash.response_timestamp_utc = "2026-12-15T06:00:12Z";
+    bReqAfterResp.genesis_hash.request_timestamp_utc = "2026-12-15T09:00:15Z";
+    bReqAfterResp.genesis_hash.response_timestamp_utc = "2026-12-15T09:00:12Z";
     assert.ok(validateWithSyntheticGovernance(bReqAfterResp).failures.some((f) => f.code === "non_monotonic_timestamp"));
 
     const bBeforeWindow = makeValidBundle();
-    bBeforeWindow.genesis_hash.request_timestamp_utc = "2026-12-15T05:59:59Z";
+    bBeforeWindow.genesis_hash.request_timestamp_utc = "2026-12-15T08:59:59Z";
     assert.ok(validateWithSyntheticGovernance(bBeforeWindow).failures.some((f) => f.code === "outside_execution_window"));
 
     const bAtExpiry = makeValidBundle();
-    bAtExpiry.genesis_hash.response_timestamp_utc = "2026-12-15T07:00:00Z";
+    bAtExpiry.genesis_hash.response_timestamp_utc = "2026-12-15T10:00:00Z";
     assert.ok(validateWithSyntheticGovernance(bAtExpiry).failures.some((f) => f.code === "outside_execution_window"));
 
     // Genesis occurring after initial_supply -> BLOCKED
     const bAfterInit = makeValidBundle();
-    bAfterInit.genesis_hash.request_timestamp_utc = "2026-12-15T06:01:05Z";
-    bAfterInit.genesis_hash.response_timestamp_utc = "2026-12-15T06:01:06Z";
+    bAfterInit.genesis_hash.request_timestamp_utc = "2026-12-15T09:01:05Z";
+    bAfterInit.genesis_hash.response_timestamp_utc = "2026-12-15T09:01:06Z";
     assert.ok(validateWithSyntheticGovernance(bAfterInit).failures.some((f) => f.code === "non_monotonic_timestamp"));
   });
 
