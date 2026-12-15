@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -630,7 +630,7 @@ describe("EXT-01 Amendment 07 (Option B2) — Evidence Directory Binding & CLI",
       // Recompute SHA256SUMS so only secret check trips
       const sumsPath = join(dir2, "hashes/SHA256SUMS");
       const newDigest = createHash("sha256").update(secretReq, "utf8").digest("hex");
-      const lines = execFileSync("cat", [sumsPath], { encoding: "utf8" })
+      const lines = readFileSync(sumsPath, "utf8")
         .split("\n")
         .map((l) => (l.endsWith("  raw/00_genesis_hash.request.json") ? `${newDigest}  raw/00_genesis_hash.request.json` : l));
       writeFileSync(sumsPath, lines.join("\n"), "utf8");

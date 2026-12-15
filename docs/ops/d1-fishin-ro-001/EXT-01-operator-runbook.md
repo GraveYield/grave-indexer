@@ -51,7 +51,7 @@ Complete before `2026-12-16T02:00:00Z` from the `GraveYield/grave-indexer` repos
    node scripts/d1/ext01_offline_validator.mjs --help
    node --test scripts/d1/ext01_offline_validator.test.mjs
    ```
-6. Confirm operator's redacted Helius `getProgramAccountsV2` probe schema matches `encoding: "base64"`, `withContext: true`, and `minContextSlot` parameter placement.
+6. Confirm Amendment 07 Option B2 parameters (`getTokenAccounts` with `mint`, `limit: 1000`, `options.showZeroBalance: true`, and `getMultipleAccounts` with `commitment: "finalized"`, `encoding: "base64"`, `minContextSlot: anchor_slot`).
 
 ---
 
@@ -83,36 +83,21 @@ At or after `2026-12-16T02:00:00Z` (and strictly before `2026-12-16T05:00:00Z`),
 
 ---
 
-## Phase 4 — Sequential Paginated Enumeration (`getProgramAccountsV2`)
+## Phase 4 — Option B2 Hybrid Enumeration (DAS `getTokenAccounts` Discovery + Finalized `getMultipleAccounts`)
 
-Issue **one sequential request at a time** (never concurrent) with canonical parameters:
-- `provider: "helius"`
-- `method: "getProgramAccountsV2"`
-- `token_program: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"` (canonical key; do not use `programId`)
-- `lp_mint: "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB"`
-- `commitment: "finalized"`
-- `encoding: "base64"` (strictly pinned; `jsonParsed`, `base58`, and `base64+zstd` are prohibited)
-- `filters: [{ memcmp: { offset: 0, bytes: "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB" } }]` (no `dataSize` filter)
-- `limit: 1000` (owner-approved via `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01`)
-- `max_pages: 20` (owner-approved via `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01`)
-- `withContext: true` (canonical key; do not use `with_context`)
-- `minContextSlot: <anchor_slot>` (canonical key; do not use `min_context_slot`)
-- `paginationKey`: omitted/`null` on Page 1; exact `result.value.paginationKey` from previous page thereafter (canonical key; do not use `pagination_key`).
+Execute sequentially against Helius (`SNAPSHOTTER_RPC_URL`, `mainnet.helius-rpc.com`) strictly inside `[2026-12-16T02:00:00Z, 2026-12-16T05:00:00Z)`:
 
-For each page `p` (`1 <= p <= max_pages`):
-1. Check UTC clock `< 2026-12-16T05:00:00Z`. If expired, stop and classify `BLOCKED`.
-2. Verify explicit numeric HTTP `200` and no JSON-RPC `error`.
-3. Verify `result.context.slot >= anchor_slot`.
-4. Verify `result.value.accounts` is an array and `result.value` has `paginationKey` (`string` or `null`).
-5. Save the redacted response to `raw/page_<p>.json` (and sanitized request artifact to `raw/page_<p>.request.json` when request capture is enabled) **and** preserve the canonical redacted per-page `request` metadata object (`provider`, `method`, `commitment`, `encoding`, `token_program`, `lp_mint`, `filters`, `withContext`, `minContextSlot`, `limit`, and `paginationKey`), explicit `httpStatus: 200`, and monotonic `request_timestamp_utc` / `response_timestamp_utc` inside each page entry of `reports/bundle.json`.
-6. Fail closed (`BLOCKED`) immediately if:
-   - `accounts.length === 0` and `paginationKey !== null` (empty-page anomaly)
-   - `paginationKey !== null` and already seen (repeated/cyclic cursor)
-   - `p === max_pages` and `paginationKey !== null` (safety page cap reached)
-7. Continue if `accounts.length < limit` and `paginationKey !== null` (short page is NOT completion).
-8. Stop pagination cleanly only when `paginationKey === null`.
+### Step 4A — Mint-Indexed Pubkey Discovery (`getTokenAccounts`)
+- `method: "getTokenAccounts"`, `mint: "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB"`, `limit: 1000`, `options: { showZeroBalance: true }`, `cursor`: omitted/`null` on Page 1 and exact previous `result.cursor` thereafter (`max_das_pages = 20`).
+- Save each redacted response to `raw/02_das_page_<p>.json` and sanitized request artifact to `raw/02_das_page_<p>.request.json`.
+- **Fail-closed halts (`BLOCKED`):** `result.last_indexed_slot < anchor_slot` (hard watermark gate), `token_accounts.length === 0` with non-null `cursor`, repeated/cyclic `cursor`, wrong `mint`, duplicate `address` across pages, or reaching `max_das_pages = 20` with non-null `cursor`.
+- Terminate DAS pagination cleanly only when `result.cursor` is `null`/absent, then sort all discovered pubkeys via ASCII codepoint order (`a < b ? -1 : a > b ? 1 : 0`).
 
----
+### Step 4B — Authoritative Finalized Verification (`getMultipleAccounts`)
+- Batch the sorted pubkeys in chunks of `<= 100` (`gma_batch_size = 100`, `max_gma_batches = 200`), calling `getMultipleAccounts([batchPubkeys, { commitment: "finalized", encoding: "base64", minContextSlot: anchor_slot }])`.
+- Save each redacted response to `raw/03_gma_batch_<b>.json` and sanitized request artifact to `raw/03_gma_batch_<b>.request.json`.
+- **Fail-closed halts (`BLOCKED`):** `result.context.slot < anchor_slot`, `result.value.length !== batchPubkeys.length`, any `null` account entry, `account.owner !== "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"`, `executable !== false`, non-165-byte base64 layout, wrong offset-0 mint, or invalid account state byte (`0`).
+- Mid-run per-account deltas between DAS `amount` and finalized `getMultipleAccounts` `amount` are logged as diagnostic only; authoritative balances come solely from finalized `getMultipleAccounts`.
 
 ## Phase 5 — Account Validation
 
@@ -129,7 +114,7 @@ Validate every returned account record:
 
 ## Phase 6 — Approved Post-Supply Read
 
-Immediately after `paginationKey === null` (and strictly before `2026-12-16T05:00:00Z`):
+Immediately after the final `getMultipleAccounts` batch completes (and strictly before `2026-12-16T05:00:00Z`):
 1. Call `getTokenSupply` for `CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB` with `commitment: "finalized"` and `minContextSlot: <anchor_slot>`.
 2. Verify explicit numeric HTTP `200`, zero JSON-RPC `error`, and record `final_supply_raw = result.value.amount`, `final_supply_decimals = result.value.decimals`, `final_slot = result.context.slot`, and monotonic UTC `request_timestamp_utc` / `response_timestamp_utc`.
 3. Verify `final_slot >= anchor_slot` and `final_supply_decimals === initial_supply_decimals`. Save redacted response to `raw/99_final_supply.json` (and sanitized request artifact to `raw/99_final_supply.request.json` when request capture is enabled) and preserve the canonical redacted `final_supply.request` metadata object (`provider: "helius"`, `method: "getTokenSupply"`, `lp_mint: "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB"`, `commitment: "finalized"`, `minContextSlot: <anchor_slot>`) in `reports/bundle.json`.
@@ -161,7 +146,7 @@ Immediately after `paginationKey === null` (and strictly before `2026-12-16T05:0
 
 ## Phase 9 — Final Result Classification
 
-- **`PARTIALLY VERIFIED`** (maximum ceiling): All checks passed (including recorded canonical owner approvals for pagination limits and Helius hostname), `paginationKey === null` within `max_pages`, complete structured genesis and canonical request/cursor/timestamp/provider-identity evidence verified, `sum == initial == final` with matching `decimals`, `evidence_file_integrity_verified === true`, all operations monotonic inside `[2026-12-16T02:00:00Z, 2026-12-16T05:00:00Z)`. Never classify as `VERIFIED` (multi-page enumeration is non-atomic, and supplied-manifest file integrity does not establish provider or request authenticity).
+- **`PARTIALLY VERIFIED`** (maximum ceiling): All checks passed (including recorded canonical owner approvals for pagination limits and Helius hostname), DAS pagination completes within `max_das_pages = 20` (`last_indexed_slot >= anchor_slot`) and finalized `getMultipleAccounts` verifies all discovered pubkeys within `max_gma_batches = 200`, complete structured genesis and canonical request/cursor/timestamp/provider-identity evidence verified, `sum == initial == final` with matching `decimals`, `evidence_file_integrity_verified === true`, all operations monotonic inside `[2026-12-16T02:00:00Z, 2026-12-16T05:00:00Z)`. Never classify as `VERIFIED` (multi-page enumeration is non-atomic, and supplied-manifest file integrity does not establish provider or request authenticity).
 - **`BLOCKED`**: Any stop condition triggered, missing owner approval, anomaly detected, page cap reached, missing/broken genesis, request, alias, encoding, executable flag, timestamp, cursor-chain, or evidence-integrity failure, mismatch, redaction violation, or window expired.
 
 ---

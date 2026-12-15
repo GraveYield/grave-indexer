@@ -38,15 +38,15 @@
 - [ ] **LP Mint:** `CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB`
 - [ ] **Token Program:** `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA` (Classic SPL Token **only**; Token-2022 excluded)
 - [ ] **Provider, Secret Ref & Owner-Confirmed Hostname Identity:** Helius via `config.endpoint_secret_ref: "SNAPSHOTTER_RPC_URL"` **only** (Alchemy `GY_REVALIDATION_RPC_URL` excluded), plus `provider_identity` (`provider: "helius"`, `endpoint_secret_ref: "SNAPSHOTTER_RPC_URL"`, `classification_method: "hostname_allowlist"`, bare lowercase `endpoint_hostname`, and `hostname_approval_ref` once owner-confirmed — never a URL, port, path, query, or credential).
-- [ ] **Method, Commitment & Pinned Encoding:** `getProgramAccountsV2`, `commitment: "finalized"`, `encoding: "base64"` (strictly pinned; `jsonParsed`, `base58`, and `base64+zstd` rejected), `withContext: true`, `memcmp` at offset `0` on LP mint, **no** `dataSize` filter.
-- [ ] **Canonical Request Keys Only:** Use canonical field names (`token_program`, `withContext`, `minContextSlot`, `paginationKey`, `encoding`); legacy/duplicate aliases (`programId`, `with_context`, `min_context_slot`, `pagination_key`) fail closed.
+- [ ] **Option B2 Methods, Commitment & Pinned Encoding:** Helius DAS `getTokenAccounts` (`mint = LP_MINT`, `limit = 1000`, `max_das_pages = 20`, `options.showZeroBalance = true`, hard `last_indexed_slot >= anchor_slot`) for pubkey discovery + core RPC `getMultipleAccounts` (`commitment: "finalized"`, `encoding: "base64"`, `minContextSlot: anchor_slot`, `gma_batch_size = 100`, `max_gma_batches = 200`) for authoritative 165-byte Classic SPL Token verification.
+- [ ] **Canonical Request Keys Only:** Use canonical Option B2 field names (`mint`, `limit`, `cursor`, `options.showZeroBalance`, `pubkeys`, `commitment`, `encoding`, `minContextSlot`); legacy/duplicate aliases (`addresses`, `min_context_slot`) fail closed.
 - [ ] **Pagination Limits (Owner-Approved via `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01`):** `limit = 1000`, `max_pages = 20` (`config.pagination_limits_approval_ref: "D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01"`). Do not alter approved values during the window.
 
 ## 4. Anchor Slot Provenance (Established at Window Start)
 
 - [ ] **Anchor slot value:** `PENDING — ESTABLISHED AT WINDOW START`
 - [ ] **Sole authoritative source:** Derived **solely** from `initial_supply.result.context.slot` of the Phase 3 initial `getTokenSupply` call on `CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB` at `commitment: "finalized"`. No independently supplied slot override is permitted.
-- [ ] **Recorded provenance fields:** Record `anchor_provenance` (`method: "getTokenSupply"`, `commitment: "finalized"`, `lp_mint: "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB"`, `response_context_slot`, `timestamp_utc` within `initial_supply` request/response interval) in the bundle and manifest, pass `anchor_slot` as `minContextSlot` on every `getProgramAccountsV2` page and the final `getTokenSupply` call, and verify every page slot and the final supply slot are `>= anchor_slot`.
+- [ ] **Recorded provenance fields:** Record `anchor_provenance` (`method: "getTokenSupply"`, `commitment: "finalized"`, `lp_mint: "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB"`, `response_context_slot`, `timestamp_utc` within `initial_supply` request/response interval) in the bundle and manifest, verify `last_indexed_slot >= anchor_slot` on every DAS `getTokenAccounts` page, pass `anchor_slot` as `minContextSlot` on every `getMultipleAccounts` batch and the final `getTokenSupply` call, and verify every GMA batch slot and final supply slot are `>= anchor_slot` (with `final_supply.slot >= max_gma_slot`).
 
 ## 5. Non-Secret Local Environment & Secret-Presence Check
 
@@ -78,10 +78,10 @@ Stop immediately and classify the run as `BLOCKED` if any of the following occur
 3. `authorization_id`, `operator`, `execution_environment`, `config.endpoint_secret_ref`, or `provider_identity` (including owner-confirmed `endpoint_hostname`) is missing, mismatched, or contains any URL/port/path/query/secret string.
 4. `genesis_hash` is a plain string, lacks `request` / numeric `httpStatus === 200` / valid UTC timestamps, occurs after `initial_supply`, or returns != `5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d`.
 5. Missing, non-numeric, or non-200 `httpStatus` on `genesis_hash`, `initial_supply`, any page, or `final_supply`; any JSON-RPC `error`, HTTP `429`, or request timeout.
-6. Missing or malformed `result.context.slot`, `result.value.accounts`, or `result.value.paginationKey`.
+6. Missing or malformed DAS `result.last_indexed_slot` / `token_accounts` (`last_indexed_slot < anchor_slot`) or GMA `result.context.slot` / `result.value` (including any `null` account).
 7. Any page `result.context.slot < anchor_slot` or `final_slot < anchor_slot`, or any mismatch between `anchor_slot`, `min_context_slot`, `anchor_provenance.response_context_slot`, and `initial_supply.result.context.slot`.
-8. Empty page (`accounts.length === 0`) with non-null `paginationKey`.
-9. Repeated or cyclic `paginationKey`, broken cursor-chain continuity between a page's `request.paginationKey` and the previous page's returned `paginationKey`, non-null input cursor on Page 1, or reaching `max_pages` with non-null `paginationKey`.
+8. Empty DAS page (`token_accounts.length === 0`) with non-null `cursor`.
+9. Repeated or cyclic DAS `cursor`, broken cursor-chain continuity, non-null input cursor on DAS Page 1, reaching `max_das_pages = 20` with non-null `cursor`, or exceeding `max_gma_batches = 200`.
 10. Any duplicate token-account pubkey, wrong program owner, `account.executable !== false`, wrong LP mint, non-`base64` account payload (including `jsonParsed`, `base58`, `base64+zstd`), malformed base64, non-165-byte layout, `uninitialized` / invalid state, or invalid raw u64 amount.
 11. `sum(unique balances) != initial_supply_raw`, `sum(unique balances) != final_supply_raw`, `initial_supply_raw != final_supply_raw`, invalid decimals (`< 0`, `> 255`, or non-integer), or `initial_supply.decimals != final_supply.decimals`.
 12. Any missing, empty, malformed, contradictory, aliased (`programId`, `with_context`, `min_context_slot`, `pagination_key`), or out-of-scope field in `config`, `provider_identity`, `genesis_hash`, `anchor_provenance`, `evidence_binding`, mandatory `initial_supply.request` / `final_supply.request` metadata, or mandatory per-page `request` metadata.
