@@ -3,27 +3,27 @@
 **Authorization ID:** `D-1-FISHIN-RO-001-EXT-01` (Parent: `D-1-FISHIN-RO-001`)  
 **Designated Operator:** `sethoshi18`  
 **Execution Environment:** `owner-controlled Termux workspace` (Android ARM64)  
-**Approved Execution Window (`D-1-FISHIN-RO-001-EXT-01-AMENDMENT-03`):** `2026-12-15 06:00–07:00 UTC` (`2026-12-15 14:00–15:00 PHT`, Tuesday) — inclusive start `2026-12-15T06:00:00Z`, exclusive hard expiration `2026-12-15T07:00:00Z`
-**Hard Expiration:** `2026-12-15T07:00:00Z`
+**Proposed Execution Window (`D-1-FISHIN-RO-001-EXT-01-AMENDMENT-04` — PENDING EXPLICIT OWNER APPROVAL):** `2026-12-15 09:00–10:00 UTC` (`2026-12-15 17:00–18:00 PHT` / `5:00–6:00 PM PHT`, Tuesday) — inclusive start `2026-12-15T09:00:00Z`, exclusive hard expiration `2026-12-15T10:00:00Z`
+**Hard Expiration (Proposed):** `2026-12-15T10:00:00Z`
 
 ---
 
 ## 1. Governance & Authorization Confirmation
 
-- [ ] **Owner authorization active:** `D-1-FISHIN-RO-001-EXT-01` (`D-1-FISHIN-RO-001-EXT-01-authorization-2026-12-10.md`, PR #36 / PR #37) and rescheduled window `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-03` (`D-1-FISHIN-RO-001-EXT-01-amendment-03-2026-12-15.md`) confirmed `APPROVED` in `GraveYield/grave-indexer` (superseding Amendment 02, disposition `BLOCKED — NOT EXECUTED`).
+- [ ] **Owner authorization active:** `D-1-FISHIN-RO-001-EXT-01` (`D-1-FISHIN-RO-001-EXT-01-authorization-2026-12-10.md`, PR #36 / PR #37) and proposed replacement window `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-04` (`D-1-FISHIN-RO-001-EXT-01-amendment-04-2026-12-15.md`) explicitly confirmed `APPROVED` by `sethoshi18` in `GraveYield/grave-indexer` (superseding Amendment 03 `06:00–07:00 UTC`, disposition `BLOCKED — NOT EXECUTED`).
 - [x] **Numeric pagination limits owner-approved (`D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01`):** `limit = 1000`, `max_pages = 20` approved in `docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-amendment-01-2026-12-11.md`; enforced via `config.pagination_limits_approval_ref: "D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01"`.
 - [x] **Exact bare Helius hostname owner-approved (`D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01`):** `mainnet.helius-rpc.com` confirmed and approved for `SNAPSHOTTER_RPC_URL` in `docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-amendment-01-2026-12-11.md`; enforced via `provider_identity.hostname_approval_ref: "D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01"`.
-- [ ] **Window check:** Current UTC time is within `[2026-12-15T06:00:00Z, 2026-12-15T07:00:00Z)` (`2026-12-15 14:00–15:00 PHT`). **Zero RPC calls are permitted before `06:00 UTC` or at/after `07:00 UTC`.** If any prerequisite is incomplete at `14:00 PHT` (`06:00 UTC`), EXT-01 remains `BLOCKED`.
+- [ ] **Window check:** Current UTC time is within `[2026-12-15T09:00:00Z, 2026-12-15T10:00:00Z)` (`2026-12-15 17:00–18:00 PHT`). **Zero RPC calls are permitted before `09:00 UTC` or at/after `10:00 UTC`, and no overlap with `SCHEMA-PROBE-02` (`08:00–09:00 UTC`) is permitted.** If Probe 02 review, owner approval, validator alignment, or any other prerequisite is incomplete at `17:00 PHT` (`09:00 UTC`), EXT-01 remains `BLOCKED`.
 - [ ] **Operator & environment confirmed:** Executed solely by `sethoshi18` from the `owner-controlled Termux workspace`; all three (`authorization_id`, `operator`, `execution_environment`) are validated fail-closed by the offline validator.
 
 ## 2. Repository & Code Revision Verification (Two-Revision Distinction)
 
-- [ ] **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `6c71621e3423293c2d2ff8c271aa42477e595a94` (prior expired-window revision).
-- [ ] **Current validator implementation revision (`validator_implementation_commit_sha`):** `53017799432fe742c1876e0abc2ac04878118768` (merged PR #49, updating `WINDOW_START_UTC`/`WINDOW_END_UTC` to `2026-12-15T06:00:00Z`/`2026-12-15T07:00:00Z` per `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-03` §4); record this SHA in `reports/manifest.json`.
+- [ ] **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `53017799432fe742c1876e0abc2ac04878118768` (merged PR #49, enforcing superseded Amendment 03 `06:00–07:00 UTC` window).
+- [ ] **Target validator implementation revision (`validator_implementation_commit_sha`):** `PENDING_AMENDMENT_04_VALIDATOR_PR_MERGE` (separate Amendment 04 validator alignment PR updating `WINDOW_START_UTC`/`WINDOW_END_UTC` to `2026-12-15T09:00:00Z`/`2026-12-15T10:00:00Z` per `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-04` §5); record merged SHA in `reports/manifest.json`.
 - [ ] **Execution checkout revision (`execution_checkout_commit_sha`):** Record the actual runtime `git rev-parse HEAD` and `git branch --show-current` in `reports/manifest.json`.
-- [ ] **Ancestor & validator immutability check (using the new merged Amendment 03 validator commit SHA, not `6c71621e3423293c2d2ff8c271aa42477e595a94`):**
+- [ ] **Ancestor & validator immutability check (using the new merged Amendment 04 validator commit SHA, not `53017799432fe742c1876e0abc2ac04878118768`):**
   ```bash
-  VALIDATOR_SHA="53017799432fe742c1876e0abc2ac04878118768"
+  VALIDATOR_SHA="<MERGED_AMENDMENT_04_VALIDATOR_SHA>"
   git merge-base --is-ancestor "$VALIDATOR_SHA" HEAD
   git diff --quiet "$VALIDATOR_SHA" HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
   ```
@@ -66,14 +66,14 @@
   node --test scripts/d1/ext01_offline_validator.test.mjs
   ```
   Confirm all `106/106` tests pass locally prior to the window.
-- [ ] **Schema alignment prerequisite:** Operator's redacted Helius `getProgramAccountsV2` probe request/response verified against `encoding: "base64"`, `withContext: true`, and `minContextSlot` envelope before issuing Page 1.
+- [ ] **Mandatory Schema Probe 02 prerequisite (`D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02`, PR #55):** Probe executed within `2026-12-15 08:00–09:00 UTC` (`16:00–17:00 PHT`), offline evidence handling/redaction/hashing/schema inspection completed, and `probe-summary.json` confirmed as satisfying the schema prerequisite (`encoding: "base64"`, `withContext: true`, `minContextSlot` envelope) before `17:00 PHT` (`09:00 UTC`). If incomplete, inconclusive, or blocked, EXT-01 remains `BLOCKED`.
 - [ ] **Post-run redaction, hashing & bound integrity procedures ready:** Confirm availability of the fail-closed redaction scanner (`EXT-01-evidence-handling.md` §1.5), empty-dir-safe `SHA256SUMS` generator covering `reports/bundle.json` and sanitized request/response artifacts (§1.6), and `--evidence-dir` bound integrity validation command (§2). Remember that SHA-256 checks establish supplied-manifest integrity only — never provider or request authenticity.
 
 ## 6. Explicit Stop Conditions (Halt Immediately -> `BLOCKED`)
 
 Stop immediately and classify the run as `BLOCKED` if any of the following occurs:
 1. Missing canonical owner approval for numeric pagination limits (`pagination_limits_unapproved`) or exact Helius hostname (`provider_hostname_approval_missing`).
-2. Current UTC time is before `2026-12-15T06:00:00Z` or reaches `2026-12-15T07:00:00Z`, or any operation's (`genesis_hash`, `initial_supply`, pages, `final_supply`) `request_timestamp_utc` / `response_timestamp_utc` is missing, non-calendar-valid, outside `[06:00:00Z, 07:00:00Z)`, or non-monotonic.
+2. Current UTC time is before `2026-12-15T09:00:00Z` or reaches `2026-12-15T10:00:00Z`, or any operation's (`genesis_hash`, `initial_supply`, pages, `final_supply`) `request_timestamp_utc` / `response_timestamp_utc` is missing, non-calendar-valid, outside `[09:00:00Z, 10:00:00Z)`, or non-monotonic, or `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-04` approval / `SCHEMA-PROBE-02` review / Amendment 04 validator alignment is incomplete.
 3. `authorization_id`, `operator`, `execution_environment`, `config.endpoint_secret_ref`, or `provider_identity` (including owner-confirmed `endpoint_hostname`) is missing, mismatched, or contains any URL/port/path/query/secret string.
 4. `genesis_hash` is a plain string, lacks `request` / numeric `httpStatus === 200` / valid UTC timestamps, occurs after `initial_supply`, or returns != `5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d`.
 5. Missing, non-numeric, or non-200 `httpStatus` on `genesis_hash`, `initial_supply`, any page, or `final_supply`; any JSON-RPC `error`, HTTP `429`, or request timeout.
