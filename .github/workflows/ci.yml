@@ -44,3 +44,5 @@ jobs:
         run: pnpm exec tsc -p tsconfig.typecheck.json --noEmit
       - name: Offline test battery (unit + integration)
         run: pnpm run test:offline
+      - name: EXT-01 offline validator test suite
+        run: node --test scripts/d1/ext01_offline_validator.test.mjs
