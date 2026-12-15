@@ -16,15 +16,16 @@
 
 Complete all checks in a single persistent Termux shell before the approved window opens:
 
-1. **Repository & Amendment 03 Validator Pin Verification** (from `$HOME/grave-indexer` on clean `main`):
+1. **Repository & Amendment 04 Validator Pin Verification** (from `$HOME/grave-indexer` on clean `main`):
    ```bash
    git status --short
-   VALIDATOR_SHA="53017799432fe742c1876e0abc2ac04878118768"
+   test "$(git branch --show-current)" = "main"
+   VALIDATOR_SHA="017f013b89905af153ed9213234d6777f0c2d586"
    git merge-base --is-ancestor "$VALIDATOR_SHA" HEAD
    git diff --quiet "$VALIDATOR_SHA" HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
    sha256sum scripts/d1/ext01_offline_validator.mjs
    ```
-   Confirm `git status --short` is empty, both git checks exit `0`, and the SHA-256 of `scripts/d1/ext01_offline_validator.mjs` equals `07f84360346db9f8b8516bac1ecd9d43f3f0e4625ce7f5aa8898458210cfd527`.
+   Confirm `git status --short` is empty, both git checks exit `0`, and the SHA-256 of `scripts/d1/ext01_offline_validator.mjs` equals `3409d73fdd7ae8252fad83491e89f028c506256e648a1085c600b9841eeeb122`.
 2. **Fresh Isolated Evidence Directory (Outside Any Git Repo):**
    ```bash
    export PROBE_DIR="$HOME/ext01-evidence/D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02-$(date -u +%Y%m%dT%H%M%SZ)"
@@ -179,7 +180,7 @@ Evaluate the saved `.record.json` files offline using these exact paths (keeping
 
 Write the offline inspection output to `$PROBE_DIR/reports/probe-summary.json` with classification `SCHEMA_COMPATIBLE_OBSERVED`, `INCONCLUSIVE`, or `BLOCKED` (never `VERIFIED` or `EXT-01 READY`).
 
-*(Note: Do **not** run `scripts/d1/ext01_offline_validator.mjs` as a pass/fail gate on probe evidence; that validator enforces the Amendment 03 EXT-01 window `06:00–07:00 UTC`, `limit: 1000`, `paginationKey === null`, and `final_supply` reconciliation.)*
+*(Note: Do **not** run `scripts/d1/ext01_offline_validator.mjs` as a pass/fail gate on probe evidence; that validator enforces the Amendment 04 EXT-01 window (`2026-12-15T10:00:00Z` inclusive to `2026-12-15T11:00:00Z` exclusive / 18:00–19:00 PHT), `limit: 1000`, pagination cursor-chain validation (initial request cursor omitted or null; subsequent pages must use the exact preceding nonterminal cursor; terminal completion requires `paginationKey === null` with no trailing pages), and final-supply reconciliation.)*
 
 ### 3.3 Deterministic SHA-256 Manifest
 Run the empty-dir-safe `SHA256SUMS` generator and `sha256sum -c hashes/SHA256SUMS` (`docs/ops/d1-fishin-ro-001/EXT-01-evidence-handling.md` §1.6) after writing `reports/probe-summary.json`.
