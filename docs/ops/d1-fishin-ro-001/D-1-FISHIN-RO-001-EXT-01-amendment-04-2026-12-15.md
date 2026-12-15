@@ -23,7 +23,7 @@
 - **Repository:** `GraveYield/grave-indexer`
 - **Owner / Designated Operator:** `sethoshi18`
 - **Execution Environment:** `owner-controlled Termux workspace`
-- **Execution Status:** **`APPROVED — NOT EXECUTED (FRESH LOCAL PREFLIGHT & START-OF-WINDOW GATES REQUIRED)`** (zero EXT-01 RPC calls initiated; no EXT-01 evidence collected)
+- **Execution Status:** **`BLOCKED — START GATE MISSED (NOT EXECUTED; SEPARATELY APPROVED FUTURE WINDOW REQUIRED)`** (the `2026-12-15T10:00:00Z` / `18:00 PHT` start gate was not satisfied while PR #60 remained open and pre-window local preflight was incomplete; merging PR #60 after `18:00 PHT` does **not** retroactively authorize execution during the `18:00–19:00 PHT` window; zero EXT-01 RPC calls initiated; no EXT-01 evidence collected)
 
 ---
 
@@ -49,7 +49,7 @@ This amendment updates **only** the execution window for `D-1-FISHIN-RO-001-EXT-
 | **Approved Execution Window** | **`18:00–19:00 PHT`** (**`6:00–7:00 PM PHT`** / **`10:00–11:00 UTC`**) |
 | **Window Boundary Semantics** | Inclusive start `2026-12-15T10:00:00Z` (`2026-12-15T18:00:00+08:00`); exclusive hard expiration `2026-12-15T11:00:00Z` (`2026-12-15T19:00:00+08:00`) |
 | **Operator & Environment** | `sethoshi18` from `owner-controlled Termux workspace` (unchanged) |
-| **Execution Status** | **`APPROVED — NOT EXECUTED (FRESH LOCAL PREFLIGHT & START-OF-WINDOW GATES REQUIRED)`** (zero RPC calls performed; if this window expires without execution, a separately approved future window is required) |
+| **Execution Status** | **`BLOCKED — START GATE MISSED (NOT EXECUTED)`** (start gate at `2026-12-15T10:00:00Z` / `18:00 PHT` was not satisfied while PR #60 remained open; late merge does **not** authorize execution in this window; zero RPC calls performed; a separately approved future execution window and validator alignment are required) |
 
 ---
 
@@ -61,7 +61,7 @@ EXT-01 is strictly conditional on completion and offline review of `D-1-FISHIN-R
 1. **Owner Approval & Validator Alignment (Recorded & Merged):** Owner `sethoshi18` explicitly approved `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-04` for `18:00–19:00 PHT` (`6:00–7:00 PM PHT` / `10:00–11:00 UTC`) on December 15, 2026 in the project conversation. Validator alignment **PR #57** is merged on `main` at **`017f013b89905af153ed9213234d6777f0c2d586`** (`scripts/d1/ext01_offline_validator.mjs` SHA-256 `3409d73fdd7ae8252fad83491e89f028c506256e648a1085c600b9841eeeb122`, `106/106` tests passing), and Probe 02 procedure alignment **PR #59** is merged on `main` at `7eb5dfcbfb5bbd10ce2f6f849fdb932e1844ad0f`.
 2. **Probe 02 (`16:00–17:00 PHT` / `4:00–5:00 PM PHT` / `08:00–09:00 UTC`):** Complete `D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02` within its unchanged window.
 3. **Offline Evidence Review Buffer (`17:00–18:00 PHT` / `5:00–6:00 PM PHT` / `09:00–10:00 UTC`):** Complete offline evidence handling, fail-closed redaction scanning, deterministic `SHA256SUMS` hashing, schema inspection, classification (`probe-summary.json` = `SCHEMA_COMPATIBLE_OBSERVED`; probe review is a prerequisite, not proof of pagination correctness, enumeration completeness, snapshot atomicity, supply reconciliation, or EXT-01 readiness), and all remaining EXT-01 Phase 1 preflight requirements.
-4. **EXT-01 (`18:00–19:00 PHT` / `6:00–7:00 PM PHT` / `10:00–11:00 UTC`):** Reconfirm explicit owner authorization and window validity (`[2026-12-15T10:00:00Z, 2026-12-15T11:00:00Z)`), and execute EXT-01 only if every gate is verified and satisfied.
+4. **EXT-01 (`18:00–19:00 PHT` / `6:00–7:00 PM PHT` / `10:00–11:00 UTC` — `BLOCKED — START GATE MISSED`):** Because PR #60 remained open and pre-window local preflight was not completed prior to `2026-12-15T10:00:00Z` (`18:00 PHT`), this window is **`BLOCKED — NOT EXECUTED`**. Merging PR #60 late does **not** make this window usable; any EXT-01 execution requires a separately approved future execution window (new amendment + validator window alignment).
 
 **One-Hour Offline-Review Buffer (Hard Gate):** The `17:00–18:00 PHT` (`5:00–6:00 PM PHT` / `09:00–10:00 UTC`) interval is a **readiness buffer for offline evidence review and preflight verification**, not permission to skip evidence review or begin EXT-01 early. If any prerequisite (Probe 02 completion, offline review, explicit owner approval, or updated/merged/pinned validator alignment) is incomplete at **`18:00 PHT` (`6:00 PM PHT` / `2026-12-15T10:00:00Z`)**, EXT-01 must remain **`BLOCKED`**. Never extend, overlap, or bypass approved windows.
 
@@ -92,9 +92,9 @@ Validator alignment for Amendment 04 (`2026-12-15T10:00:00Z` inclusive to `2026-
 
 ## 6. Explicit Non-Authorization Boundaries
 
-Explicit owner approval of Amendment 04 authorizes **only** the rescheduled `[2026-12-15T10:00:00Z, 2026-12-15T11:00:00Z)` window subject to all operational gates. It does **not** establish operational readiness, does **not** claim EXT-01 has been executed, and does **not** authorize:
+Explicit owner approval of Amendment 04 is preserved as the governance record for the `2026-12-15` `10:00–11:00 UTC` window, which is now **`BLOCKED — START GATE MISSED (NOT EXECUTED)`**. Approval and any post-`18:00 PHT` merge of PR #60 do **not** establish operational readiness, do **not** claim EXT-01 has been executed, do **not** retroactively authorize execution during `18:00–19:00 PHT`, and do **not** authorize:
 
-- Blanket or unconditional EXT-01 execution without fresh local preflight, pinned validator verification, Probe 02 review limitations acknowledged, and explicit start-of-window gate confirmation.
+- Any EXT-01 execution without a separately approved future execution window, updated/merged/pinned validator alignment for that window, fresh local preflight, and explicit start-of-window gate confirmation.
 - Early execution before `2026-12-15T10:00:00Z` (`18:00 PHT` / `6:00 PM PHT`), skipping the `17:00–18:00 PHT` offline-review buffer, or continuation/retries at or after `2026-12-15T11:00:00Z` (`19:00 PHT` / `7:00 PM PHT`).
 - Any modification to `D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02` scope or window (`16:00–17:00 PHT` / `08:00–09:00 UTC`).
 - Alternate RPC methods (including standard `getProgramAccounts`) or alternate RPC providers (including Alchemy `GY_REVALIDATION_RPC_URL`).

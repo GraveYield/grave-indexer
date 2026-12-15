@@ -1,14 +1,14 @@
 {
   "schema": "graveyield.d1-fishin-ro-001-ext-01.evidence-manifest.v1",
-  "status": "TEMPLATE_ONLY_PENDING_EXECUTION",
+  "status": "BLOCKED_START_GATE_MISSED_FUTURE_WINDOW_REQUIRED",
   "authorization_id": "D-1-FISHIN-RO-001-EXT-01",
   "parent_authorization_id": "D-1-FISHIN-RO-001",
   "operator": "sethoshi18",
   "execution_environment": "owner-controlled Termux workspace",
-  "approved_window_utc": "2026-12-15T10:00:00Z/2026-12-15T11:00:00Z",
+  "approved_window_utc": "BLOCKED_START_GATE_MISSED:2026-12-15T10:00:00Z/2026-12-15T11:00:00Z",
   "approved_window_approval_ref": "D-1-FISHIN-RO-001-EXT-01-AMENDMENT-04",
-  "approved_window_approval_record": "Explicit owner approval by sethoshi18 on 2026-12-15 in project conversation",
-  "approved_window_boundary_semantics": "Amendment 04 (owner-approved 2026-12-15): inclusive start (2026-12-15T10:00:00Z), exclusive hard expiration (2026-12-15T11:00:00Z)",
+  "approved_window_approval_record": "Explicit owner approval by sethoshi18 on 2026-12-15 in project conversation; start gate at 2026-12-15T10:00:00Z missed while PR #60 remained open (not executed; separately approved future window required)",
+  "approved_window_boundary_semantics": "Amendment 04 window [2026-12-15T10:00:00Z, 2026-12-15T11:00:00Z) is BLOCKED (start gate missed; late PR merge does not authorize execution; separately approved future window required)",
   "utc_collection_started": "PENDING",
   "utc_collection_completed": "PENDING",
   "repositories": {
