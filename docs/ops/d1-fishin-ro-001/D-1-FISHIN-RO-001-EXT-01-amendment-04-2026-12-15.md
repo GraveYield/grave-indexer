@@ -1,0 +1,104 @@
+# D-1-FISHIN-RO-001-EXT-01 — Owner Decision Amendment 04 (PROPOSED)
+
+**Proposed Rescheduled Execution Window for Full Mainnet Read-Only Enumeration (Category B-RO — Public Mainnet-Beta Read-Only)**
+
+- **Amendment ID (Proposed):** `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-04`
+- **Authorization Status:** **`PROPOSED — PENDING EXPLICIT OWNER APPROVAL`** (not yet approved; do not execute EXT-01 under this document until explicit owner approval is recorded and merged)
+- **Parent Authorization:** `D-1-FISHIN-RO-001`
+- **Amended Decision Records (execution date/window only; preserved unmodified as append-only historical records):**
+  - `docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-authorization-2026-12-10.md` (`D-1-FISHIN-RO-001-EXT-01`)
+  - `docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-amendment-01-2026-12-11.md` (`D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01`)
+  - `docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-amendment-02-2026-12-14.md` (`D-1-FISHIN-RO-001-EXT-01-AMENDMENT-02`)
+  - `docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-amendment-03-2026-12-15.md` (`D-1-FISHIN-RO-001-EXT-01-AMENDMENT-03`)
+- **Operational Documents Aligned to the Proposed Replacement Window by This PR:**
+  - `docs/ops/d1-fishin-ro-001/EXT-01-operator-runbook.md`
+  - `docs/ops/d1-fishin-ro-001/EXT-01-pre-run-checklist.md`
+  - `docs/ops/d1-fishin-ro-001/EXT-01-evidence-handling.md`
+  - `docs/ops/d1-fishin-ro-001/EXT-01-evidence-manifest.template.json`
+- **Prerequisite Supplemental Schema Probe Records (Merged via PR #55; Unchanged):**
+  - `docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-supplemental-schema-probe-02-2026-12-15.md` (`D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02`, renewed window `2026-12-15 08:00–09:00 UTC` / `16:00–17:00 PHT`, status `PREPARED — NOT EXECUTED`)
+  - `docs/ops/d1-fishin-ro-001/EXT-01-supplemental-schema-probe-02-procedure-2026-12-15.md`
+- **Repository:** `GraveYield/grave-indexer`
+- **Owner / Designated Operator:** `sethoshi18`
+- **Execution Environment:** `owner-controlled Termux workspace`
+- **Execution Status:** **`BLOCKED — PENDING OWNER APPROVAL, PROBE 02 REVIEW, AND VALIDATOR ALIGNMENT`** (zero EXT-01 RPC calls initiated)
+
+---
+
+## 1. Disposition of Superseded Execution Window (Amendment 03)
+
+- **Superseded window:** Amendment 03 (`D-1-FISHIN-RO-001-EXT-01-AMENDMENT-03`) — Tuesday, December 15, 2026, `14:00–15:00 PHT` (`2026-12-15 06:00–07:00 UTC`; inclusive start `2026-12-15T06:00:00Z`, exclusive hard expiration `2026-12-15T07:00:00Z`).
+- **Disposition:** **`BLOCKED — NOT EXECUTED`**.
+- **Blocking condition:** The prerequisite supplemental schema probe (`D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02`) did not execute during its initial `13:00–13:15 PHT` (`05:00–05:15 UTC`) window (halted in local preflight before one-shot guard creation because `PROBE_DIR` was not exported to Node; zero RPC requests sent; subsequently diagnosed and fixed offline via `export PROBE_DIR="..."`). PR #55 renewed Probe 02 to `16:00–17:00 PHT` (`08:00–09:00 UTC`), which occurs **after** Amendment 03's `14:00–15:00 PHT` window.
+- **Confirmation:** **No EXT-01 RPC requests were initiated** and **no enumeration evidence was generated** under Amendment 03.
+- **Append-only historical preservation:** `docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-amendment-03-2026-12-15.md` is preserved unmodified as an append-only historical record.
+
+---
+
+## 2. Proposed Replacement Execution Window (Pending Explicit Owner Approval)
+
+This proposed amendment updates **only** the execution window for `D-1-FISHIN-RO-001-EXT-01`, pending explicit owner approval:
+
+| Field | Proposed Value *(Requires Explicit Owner Approval)* |
+| --- | --- |
+| **Authorization Status** | **`PROPOSED — PENDING EXPLICIT OWNER APPROVAL`** |
+| **Proposed Execution Date (PHT & UTC)** | Tuesday, December 15, 2026 |
+| **Proposed Execution Window** | **`17:00–18:00 PHT`** (**`5:00–6:00 PM PHT`** / **`09:00–10:00 UTC`**) |
+| **Window Boundary Semantics** | Inclusive start `2026-12-15T09:00:00Z` (`2026-12-15T17:00:00+08:00`); exclusive hard expiration `2026-12-15T10:00:00Z` (`2026-12-15T18:00:00+08:00`) |
+| **Operator & Environment** | `sethoshi18` from `owner-controlled Termux workspace` (unchanged) |
+| **Execution Status** | **`BLOCKED — PENDING OWNER APPROVAL, PROBE 02 REVIEW, AND VALIDATOR ALIGNMENT`** (zero RPC calls performed) |
+
+---
+
+## 3. Mandatory Dependency, Sequencing & Zero-Buffer Constraint
+
+EXT-01 is strictly conditional on completion and offline review of `D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02` (renewed via merged PR #55 to `2026-12-15 16:00–17:00 PHT` / `08:00–09:00 UTC`; status `PREPARED — NOT EXECUTED`).
+
+**Required operational sequence (no step may be skipped, overlapped, or bypassed; neither Probe 02 nor validator alignment may be treated as complete until verified):**
+1. Obtain explicit owner approval of `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-04` for the `17:00–18:00 PHT` (`09:00–10:00 UTC`) window.
+2. Owner-merge the separate Amendment 04 validator alignment PR (`106/106` tests + CI passing) and pin its merged commit SHA (§5).
+3. Complete `D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02` within its `16:00–17:00 PHT` (`08:00–09:00 UTC`) window and complete offline evidence handling, fail-closed redaction scanning, deterministic `SHA256SUMS` hashing, schema inspection, and classification (`probe-summary.json` = `SCHEMA_COMPATIBLE_OBSERVED`; probe review is a prerequisite, not proof of pagination correctness, enumeration completeness, snapshot atomicity, supply reconciliation, or EXT-01 readiness).
+4. Confirm all remaining EXT-01 Phase 1 local preflight requirements.
+5. Reconfirm explicit owner authorization and window validity (`[2026-12-15T09:00:00Z, 2026-12-15T10:00:00Z)`).
+6. Execute EXT-01 only if every gate (Steps 1–5) is verified and satisfied.
+
+**Zero-Buffer Hard Gate:** The proposed EXT-01 start time (`17:00 PHT` / `09:00 UTC`) coincides exactly with the expiration of the renewed Probe 02 window (`17:00 PHT` / `09:00 UTC`). Do **not** assume Probe 02 will finish early enough to allow immediate EXT-01 execution at `17:00 PHT`. If Probe 02, offline evidence review, explicit owner authorization, or validator-window alignment is incomplete at **`17:00 PHT` (`2026-12-15T09:00:00Z`)**, EXT-01 must remain **`BLOCKED`**. Never extend, overlap, or bypass approved windows.
+
+---
+
+## 4. Preserved Technical Scope, Runbook, and Constraints
+
+Amendment 04 proposes a **schedule change only**. All previously approved EXT-01 technical scope, parameters, and fail-closed operational restrictions remain **strictly unchanged**:
+
+- **Scope:** `D-1-FISHIN-RO-001-EXT-01` full Mainnet-Beta (`5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d`) read-only enumeration for FISHIN/WSOL LP mint `CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB`, restricted to Classic SPL Token (`TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`) only (Token-2022 excluded).
+- **Provider & Flow:** **Helius only** (`SNAPSHOTTER_RPC_URL` secret-managed reference; exact bare lowercase hostname `mainnet.helius-rpc.com`), through the approved `getProgramAccountsV2` flow.
+- **Request Sequence & Commitment:** Preserve `EXT-01-operator-runbook.md`, `finalized` commitment, `encoding: "base64"`, `withContext: true`, `minContextSlot: anchor_slot`, `memcmp` at offset `0` (no `dataSize` filter), and exact sequential flow (`getGenesisHash` -> initial `getTokenSupply` -> paginated `getProgramAccountsV2` -> final `getTokenSupply`).
+- **Pagination Rules:** `limit = 1000`, `max_pages = 20`, termination strictly on `paginationKey === null`, short pages not treated as completion, empty page with non-null `paginationKey` treated as fail-closed anomaly.
+- **Validation, Evidence & Classification Ceiling:** Preserve all account/supply validation rules, fail-closed stop conditions, local redacted evidence bundle and deterministic `SHA256SUMS` requirements (`EXT-01-evidence-handling.md`), and the maximum multi-page classification ceiling of **`PARTIALLY VERIFIED`** (never `VERIFIED`).
+
+---
+
+## 5. Required Pre-Window Pinned Validator Update Procedure (Separate PR & Gate)
+
+Because this PR is strictly **documentation-only**, `scripts/d1/ext01_offline_validator.mjs` and `scripts/d1/ext01_offline_validator.test.mjs` are intentionally unmodified here. On `main`, the validator currently remains pinned at **`53017799432fe742c1876e0abc2ac04878118768`** (merged PR #49), which still enforces Amendment 03's superseded `2026-12-15T06:00:00Z` / `2026-12-15T07:00:00Z` window.
+
+Before any EXT-01 RPC call may occur in the proposed `09:00–10:00 UTC` (`17:00–18:00 PHT`) window, a **separate validator alignment PR** must be completed:
+
+1. **Separate Validator PR (Strictly Bounded Scope):** Update **only**:
+   - `EXT01_CONSTANTS.WINDOW_START_UTC` / `WINDOW_START_MS` to `"2026-12-15T09:00:00Z"` (`Date.UTC(2026, 11, 15, 9, 0, 0, 0)`) and `EXT01_CONSTANTS.WINDOW_END_UTC` / `WINDOW_END_MS` to `"2026-12-15T10:00:00Z"` (`Date.UTC(2026, 11, 15, 10, 0, 0, 0)`) in `scripts/d1/ext01_offline_validator.mjs`, referencing `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-04`.
+   - The corresponding synthetic fixtures and boundary assertions (`08:59:59Z`, `09:00:00Z`, `10:00:00Z`, `10:00:01Z`) in `scripts/d1/ext01_offline_validator.test.mjs`.
+2. **No Validation-Rule or Runtime Drift:** Do not alter RPC/runtime behavior, pagination rules, account-validation rules, supply-reconciliation rules, redaction rules, or evidence classification rules.
+3. **Tests, CI & Owner Merge:** Pass **106/106** offline validator tests (`node --test scripts/d1/ext01_offline_validator.test.mjs`) and repository CI, and be explicitly **owner-merged** to `main` by `sethoshi18` before `2026-12-15T09:00:00Z` (`17:00 PHT`).
+4. **Merged Commit SHA Pinning & Phase 1 Verification:** Pin the merged Amendment 04 validator commit SHA in `EXT-01-operator-runbook.md`, `EXT-01-pre-run-checklist.md`, and `EXT-01-evidence-manifest.template.json` (recording `53017799432fe742c1876e0abc2ac04878118768` as `prior_validator_implementation_commit_sha`), and verify immutability in Phase 1 before any RPC call.
+
+---
+
+## 6. Explicit Non-Authorization Boundaries
+
+This **proposed** amendment does **not** authorize any execution until explicitly approved by `sethoshi18`, and even upon approval does **not** authorize:
+
+- Blanket or unconditional EXT-01 execution without completed Probe 02 review, explicit owner approval, and merged/pinned validator alignment.
+- Early execution before `2026-12-15T09:00:00Z` (`17:00 PHT`), overlap with Probe 02, or continuation/retries at or after `2026-12-15T10:00:00Z` (`18:00 PHT`).
+- Any modification to `D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02` scope or window (`16:00–17:00 PHT` / `08:00–09:00 UTC`).
+- Alternate RPC methods (including standard `getProgramAccounts`) or alternate RPC providers (including Alchemy `GY_REVALIDATION_RPC_URL`).
+- Any transactions, signing, simulation, deployment, initialization, state change, workflow dispatch, external evidence publication, `OD-5` dispatch, `OD-6` publication, custody attribution, or D5 acceptance (`OD-7`).
