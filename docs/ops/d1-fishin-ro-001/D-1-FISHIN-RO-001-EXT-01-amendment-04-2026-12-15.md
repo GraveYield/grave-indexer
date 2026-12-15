@@ -43,26 +43,24 @@ This proposed amendment updates **only** the execution window for `D-1-FISHIN-RO
 | --- | --- |
 | **Authorization Status** | **`PROPOSED — PENDING EXPLICIT OWNER APPROVAL`** |
 | **Proposed Execution Date (PHT & UTC)** | Tuesday, December 15, 2026 |
-| **Proposed Execution Window** | **`17:00–18:00 PHT`** (**`5:00–6:00 PM PHT`** / **`09:00–10:00 UTC`**) |
-| **Window Boundary Semantics** | Inclusive start `2026-12-15T09:00:00Z` (`2026-12-15T17:00:00+08:00`); exclusive hard expiration `2026-12-15T10:00:00Z` (`2026-12-15T18:00:00+08:00`) |
+| **Proposed Execution Window** | **`18:00–19:00 PHT`** (**`6:00–7:00 PM PHT`** / **`10:00–11:00 UTC`**) |
+| **Window Boundary Semantics** | Inclusive start `2026-12-15T10:00:00Z` (`2026-12-15T18:00:00+08:00`); exclusive hard expiration `2026-12-15T11:00:00Z` (`2026-12-15T19:00:00+08:00`) |
 | **Operator & Environment** | `sethoshi18` from `owner-controlled Termux workspace` (unchanged) |
 | **Execution Status** | **`BLOCKED — PENDING OWNER APPROVAL, PROBE 02 REVIEW, AND VALIDATOR ALIGNMENT`** (zero RPC calls performed) |
 
 ---
 
-## 3. Mandatory Dependency, Sequencing & Zero-Buffer Constraint
+## 3. Mandatory Dependency, Sequencing & One-Hour Review Buffer
 
-EXT-01 is strictly conditional on completion and offline review of `D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02` (renewed via merged PR #55 to `2026-12-15 16:00–17:00 PHT` / `08:00–09:00 UTC`; status `PREPARED — NOT EXECUTED`).
+EXT-01 is strictly conditional on completion and offline review of `D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02` (renewed via merged PR #55 to `2026-12-15 16:00–17:00 PHT` / `4:00–5:00 PM PHT` / `08:00–09:00 UTC`; status `PREPARED — NOT EXECUTED`). **Probe 02's schedule, authorization, procedure, scope, request sequence, and evidence requirements remain unchanged.**
 
-**Required operational sequence (no step may be skipped, overlapped, or bypassed; neither Probe 02 nor validator alignment may be treated as complete until verified):**
-1. Obtain explicit owner approval of `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-04` for the `17:00–18:00 PHT` (`09:00–10:00 UTC`) window.
-2. Owner-merge the separate Amendment 04 validator alignment PR (`106/106` tests + CI passing) and pin its merged commit SHA (§5).
-3. Complete `D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02` within its `16:00–17:00 PHT` (`08:00–09:00 UTC`) window and complete offline evidence handling, fail-closed redaction scanning, deterministic `SHA256SUMS` hashing, schema inspection, and classification (`probe-summary.json` = `SCHEMA_COMPATIBLE_OBSERVED`; probe review is a prerequisite, not proof of pagination correctness, enumeration completeness, snapshot atomicity, supply reconciliation, or EXT-01 readiness).
-4. Confirm all remaining EXT-01 Phase 1 local preflight requirements.
-5. Reconfirm explicit owner authorization and window validity (`[2026-12-15T09:00:00Z, 2026-12-15T10:00:00Z)`).
-6. Execute EXT-01 only if every gate (Steps 1–5) is verified and satisfied.
+**Intended operational sequence (no step may be skipped, overlapped, or bypassed; neither Probe 02 nor validator alignment may be treated as complete until verified):**
+1. **Owner Approval & Validator Alignment (Pre-Execution Gates):** Obtain explicit owner approval of `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-04` for `18:00–19:00 PHT` (`6:00–7:00 PM PHT` / `10:00–11:00 UTC`), update the separate validator alignment PR (**PR #57**, currently targeting `09:00–10:00 UTC`) to `10:00–11:00 UTC`, pass `106/106` tests + CI, owner-merge it, and pin its merge SHA in the runbook, checklist, and manifest (§5).
+2. **Probe 02 (`16:00–17:00 PHT` / `4:00–5:00 PM PHT` / `08:00–09:00 UTC`):** Complete `D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02` within its unchanged window.
+3. **Offline Evidence Review Buffer (`17:00–18:00 PHT` / `5:00–6:00 PM PHT` / `09:00–10:00 UTC`):** Complete offline evidence handling, fail-closed redaction scanning, deterministic `SHA256SUMS` hashing, schema inspection, classification (`probe-summary.json` = `SCHEMA_COMPATIBLE_OBSERVED`; probe review is a prerequisite, not proof of pagination correctness, enumeration completeness, snapshot atomicity, supply reconciliation, or EXT-01 readiness), and all remaining EXT-01 Phase 1 preflight requirements.
+4. **EXT-01 (`18:00–19:00 PHT` / `6:00–7:00 PM PHT` / `10:00–11:00 UTC`):** Reconfirm explicit owner authorization and window validity (`[2026-12-15T10:00:00Z, 2026-12-15T11:00:00Z)`), and execute EXT-01 only if every gate is verified and satisfied.
 
-**Zero-Buffer Hard Gate:** The proposed EXT-01 start time (`17:00 PHT` / `09:00 UTC`) coincides exactly with the expiration of the renewed Probe 02 window (`17:00 PHT` / `09:00 UTC`). Do **not** assume Probe 02 will finish early enough to allow immediate EXT-01 execution at `17:00 PHT`. If Probe 02, offline evidence review, explicit owner authorization, or validator-window alignment is incomplete at **`17:00 PHT` (`2026-12-15T09:00:00Z`)**, EXT-01 must remain **`BLOCKED`**. Never extend, overlap, or bypass approved windows.
+**One-Hour Offline-Review Buffer (Hard Gate):** The `17:00–18:00 PHT` (`5:00–6:00 PM PHT` / `09:00–10:00 UTC`) interval is a **readiness buffer for offline evidence review and preflight verification**, not permission to skip evidence review or begin EXT-01 early. If any prerequisite (Probe 02 completion, offline review, explicit owner approval, or updated/merged/pinned validator alignment) is incomplete at **`18:00 PHT` (`6:00 PM PHT` / `2026-12-15T10:00:00Z`)**, EXT-01 must remain **`BLOCKED`**. Never extend, overlap, or bypass approved windows.
 
 ---
 
@@ -82,13 +80,13 @@ Amendment 04 proposes a **schedule change only**. All previously approved EXT-01
 
 Because this PR is strictly **documentation-only**, `scripts/d1/ext01_offline_validator.mjs` and `scripts/d1/ext01_offline_validator.test.mjs` are intentionally unmodified here. On `main`, the validator currently remains pinned at **`53017799432fe742c1876e0abc2ac04878118768`** (merged PR #49), which still enforces Amendment 03's superseded `2026-12-15T06:00:00Z` / `2026-12-15T07:00:00Z` window.
 
-Before any EXT-01 RPC call may occur in the proposed `09:00–10:00 UTC` (`17:00–18:00 PHT`) window, a **separate validator alignment PR** must be completed:
+Before any EXT-01 RPC call may occur in the proposed `10:00–11:00 UTC` (`18:00–19:00 PHT` / `6:00–7:00 PM PHT`) window, **PR #57** (which currently targets `09:00–10:00 UTC`) must be updated separately and completed:
 
-1. **Separate Validator PR (Strictly Bounded Scope):** Update **only**:
-   - `EXT01_CONSTANTS.WINDOW_START_UTC` / `WINDOW_START_MS` to `"2026-12-15T09:00:00Z"` (`Date.UTC(2026, 11, 15, 9, 0, 0, 0)`) and `EXT01_CONSTANTS.WINDOW_END_UTC` / `WINDOW_END_MS` to `"2026-12-15T10:00:00Z"` (`Date.UTC(2026, 11, 15, 10, 0, 0, 0)`) in `scripts/d1/ext01_offline_validator.mjs`, referencing `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-04`.
-   - The corresponding synthetic fixtures and boundary assertions (`08:59:59Z`, `09:00:00Z`, `10:00:00Z`, `10:00:01Z`) in `scripts/d1/ext01_offline_validator.test.mjs`.
+1. **Separate Validator PR (PR #57 — Strictly Bounded Scope):** Update **only**:
+   - `EXT01_CONSTANTS.WINDOW_START_UTC` / `WINDOW_START_MS` to `"2026-12-15T10:00:00Z"` (`Date.UTC(2026, 11, 15, 10, 0, 0, 0)`) and `EXT01_CONSTANTS.WINDOW_END_UTC` / `WINDOW_END_MS` to `"2026-12-15T11:00:00Z"` (`Date.UTC(2026, 11, 15, 11, 0, 0, 0)`) in `scripts/d1/ext01_offline_validator.mjs`, referencing `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-04`.
+   - The corresponding synthetic fixtures and boundary assertions (`09:59:59Z`, `10:00:00Z`, `10:59:59Z`, `11:00:00Z`, `11:00:01Z`) in `scripts/d1/ext01_offline_validator.test.mjs`.
 2. **No Validation-Rule or Runtime Drift:** Do not alter RPC/runtime behavior, pagination rules, account-validation rules, supply-reconciliation rules, redaction rules, or evidence classification rules.
-3. **Tests, CI & Owner Merge:** Pass **106/106** offline validator tests (`node --test scripts/d1/ext01_offline_validator.test.mjs`) and repository CI, and be explicitly **owner-merged** to `main` by `sethoshi18` before `2026-12-15T09:00:00Z` (`17:00 PHT`).
+3. **Tests, CI & Owner Merge:** Pass **106/106** offline validator tests (`node --test scripts/d1/ext01_offline_validator.test.mjs`) and repository CI, and be explicitly **owner-merged** to `main` by `sethoshi18` before `2026-12-15T10:00:00Z` (`18:00 PHT` / `6:00 PM PHT`).
 4. **Merged Commit SHA Pinning & Phase 1 Verification:** Pin the merged Amendment 04 validator commit SHA in `EXT-01-operator-runbook.md`, `EXT-01-pre-run-checklist.md`, and `EXT-01-evidence-manifest.template.json` (recording `53017799432fe742c1876e0abc2ac04878118768` as `prior_validator_implementation_commit_sha`), and verify immutability in Phase 1 before any RPC call.
 
 ---
@@ -98,7 +96,7 @@ Before any EXT-01 RPC call may occur in the proposed `09:00–10:00 UTC` (`17:00
 This **proposed** amendment does **not** authorize any execution until explicitly approved by `sethoshi18`, and even upon approval does **not** authorize:
 
 - Blanket or unconditional EXT-01 execution without completed Probe 02 review, explicit owner approval, and merged/pinned validator alignment.
-- Early execution before `2026-12-15T09:00:00Z` (`17:00 PHT`), overlap with Probe 02, or continuation/retries at or after `2026-12-15T10:00:00Z` (`18:00 PHT`).
+- Early execution before `2026-12-15T10:00:00Z` (`18:00 PHT` / `6:00 PM PHT`), skipping the `17:00–18:00 PHT` offline-review buffer, or continuation/retries at or after `2026-12-15T11:00:00Z` (`19:00 PHT` / `7:00 PM PHT`).
 - Any modification to `D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02` scope or window (`16:00–17:00 PHT` / `08:00–09:00 UTC`).
 - Alternate RPC methods (including standard `getProgramAccounts`) or alternate RPC providers (including Alchemy `GY_REVALIDATION_RPC_URL`).
 - Any transactions, signing, simulation, deployment, initialization, state change, workflow dispatch, external evidence publication, `OD-5` dispatch, `OD-6` publication, custody attribution, or D5 acceptance (`OD-7`).
