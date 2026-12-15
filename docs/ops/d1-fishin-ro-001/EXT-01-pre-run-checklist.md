@@ -3,29 +3,30 @@
 **Authorization ID:** `D-1-FISHIN-RO-001-EXT-01` (Parent: `D-1-FISHIN-RO-001`)  
 **Designated Operator:** `sethoshi18`  
 **Execution Environment:** `owner-controlled Termux workspace` (Android ARM64)  
-**Proposed Execution Window (`D-1-FISHIN-RO-001-EXT-01-AMENDMENT-04` — PENDING EXPLICIT OWNER APPROVAL):** `2026-12-15 10:00–11:00 UTC` (`2026-12-15 18:00–19:00 PHT` / `6:00–7:00 PM PHT`, Tuesday) — inclusive start `2026-12-15T10:00:00Z`, exclusive hard expiration `2026-12-15T11:00:00Z`
-**Hard Expiration (Proposed):** `2026-12-15T11:00:00Z`
+**Approved Execution Window (`D-1-FISHIN-RO-001-EXT-01-AMENDMENT-04` — APPROVED BY OWNER `sethoshi18`, 2026-12-15, Project Conversation):** `2026-12-15 10:00–11:00 UTC` (`2026-12-15 18:00–19:00 PHT` / `6:00–7:00 PM PHT`, Tuesday) — inclusive start `2026-12-15T10:00:00Z`, exclusive hard expiration `2026-12-15T11:00:00Z`
+**Hard Expiration:** `2026-12-15T11:00:00Z` *(if expired without execution, a separately approved future window is required)*
 
 ---
 
 ## 1. Governance & Authorization Confirmation
 
-- [ ] **Owner authorization active:** `D-1-FISHIN-RO-001-EXT-01` (`D-1-FISHIN-RO-001-EXT-01-authorization-2026-12-10.md`, PR #36 / PR #37) and proposed replacement window `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-04` (`D-1-FISHIN-RO-001-EXT-01-amendment-04-2026-12-15.md`) explicitly confirmed `APPROVED` by `sethoshi18` in `GraveYield/grave-indexer` (superseding Amendment 03 `06:00–07:00 UTC`, disposition `BLOCKED — NOT EXECUTED`).
+- [ ] **Owner authorization active:** `D-1-FISHIN-RO-001-EXT-01` (`D-1-FISHIN-RO-001-EXT-01-authorization-2026-12-10.md`, PR #36 / PR #37) and `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-04` (`D-1-FISHIN-RO-001-EXT-01-amendment-04-2026-12-15.md`, explicitly approved by `sethoshi18` on December 15, 2026 in the project conversation; superseding Amendment 03 `06:00–07:00 UTC`, disposition `BLOCKED — NOT EXECUTED`) confirmed active and repository-recorded.
 - [x] **Numeric pagination limits owner-approved (`D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01`):** `limit = 1000`, `max_pages = 20` approved in `docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-amendment-01-2026-12-11.md`; enforced via `config.pagination_limits_approval_ref: "D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01"`.
 - [x] **Exact bare Helius hostname owner-approved (`D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01`):** `mainnet.helius-rpc.com` confirmed and approved for `SNAPSHOTTER_RPC_URL` in `docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-amendment-01-2026-12-11.md`; enforced via `provider_identity.hostname_approval_ref: "D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01"`.
-- [ ] **Gate sequence & window reconfirmation:** Confirmed in order: (1) Amendment 04 explicitly approved by `sethoshi18`, (2) Amendment 04 validator PR (**PR #57**, updated to `10:00–11:00 UTC`) merged and SHA-pinned, (3) `SCHEMA-PROBE-02` (`16:00–17:00 PHT` / `08:00–09:00 UTC`) executed and offline review completed during the `17:00–18:00 PHT` (`09:00–10:00 UTC`) buffer, (4) all remaining preflight checks passed, and (5) owner authorization and current UTC window `[2026-12-15T10:00:00Z, 2026-12-15T11:00:00Z)` (`2026-12-15 18:00–19:00 PHT` / `6:00–7:00 PM PHT`) reconfirmed. **Zero RPC calls are permitted before `10:00 UTC` or at/after `11:00 UTC`, and the `17:00–18:00 PHT` buffer does not permit starting EXT-01 early.** If any gate is incomplete at `18:00 PHT` (`10:00 UTC`), EXT-01 remains `BLOCKED`.
+- [ ] **Gate sequence & window reconfirmation:** Confirmed in order: (1) Amendment 04 explicitly approved by `sethoshi18` (2026-12-15 project conversation, recorded in `D-1-FISHIN-RO-001-EXT-01-amendment-04-2026-12-15.md`), (2) Amendment 04 validator PR (**PR #57**, `017f013b89905af153ed9213234d6777f0c2d586`) merged and SHA-pinned, (3) `SCHEMA-PROBE-02` (`16:00–17:00 PHT` / `08:00–09:00 UTC`) documented outcome `SCHEMA_COMPATIBLE_OBSERVED` and its limitations acknowledged, (4) fresh local preflight checks passed, and (5) owner authorization and current UTC window `[2026-12-15T10:00:00Z, 2026-12-15T11:00:00Z)` (`2026-12-15 18:00–19:00 PHT` / `6:00–7:00 PM PHT`) reconfirmed. **Zero RPC calls are permitted before `10:00 UTC` or at/after `11:00 UTC`, and the `17:00–18:00 PHT` buffer does not permit starting EXT-01 early.** If any gate is incomplete or the window expires, EXT-01 remains `BLOCKED`.
 - [ ] **Operator & environment confirmed:** Executed solely by `sethoshi18` from the `owner-controlled Termux workspace`; all three (`authorization_id`, `operator`, `execution_environment`) are validated fail-closed by the offline validator.
 
 ## 2. Repository & Code Revision Verification (Two-Revision Distinction)
 
 - [ ] **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `53017799432fe742c1876e0abc2ac04878118768` (merged PR #49, enforcing superseded Amendment 03 `06:00–07:00 UTC` window).
-- [ ] **Target validator implementation revision (`validator_implementation_commit_sha`):** `PENDING_AMENDMENT_04_VALIDATOR_PR_MERGE` (separate Amendment 04 validator alignment PR — **PR #57**, updated to `2026-12-15T10:00:00Z`/`2026-12-15T11:00:00Z` per `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-04` §5); record merged SHA in `reports/manifest.json`.
+- [ ] **Target validator implementation revision (`validator_implementation_commit_sha`):** `017f013b89905af153ed9213234d6777f0c2d586` (merged **PR #57**, enforcing `[2026-12-15T10:00:00Z, 2026-12-15T11:00:00Z)`; `scripts/d1/ext01_offline_validator.mjs` SHA-256 `3409d73fdd7ae8252fad83491e89f028c506256e648a1085c600b9841eeeb122`); record in `reports/manifest.json`.
 - [ ] **Execution checkout revision (`execution_checkout_commit_sha`):** Record the actual runtime `git rev-parse HEAD` and `git branch --show-current` in `reports/manifest.json`.
 - [ ] **Ancestor & validator immutability check (using the new merged Amendment 04 validator commit SHA, not `53017799432fe742c1876e0abc2ac04878118768`):**
   ```bash
-  VALIDATOR_SHA="<MERGED_AMENDMENT_04_VALIDATOR_SHA>"
+  VALIDATOR_SHA="017f013b89905af153ed9213234d6777f0c2d586"
   git merge-base --is-ancestor "$VALIDATOR_SHA" HEAD
   git diff --quiet "$VALIDATOR_SHA" HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
+  sha256sum scripts/d1/ext01_offline_validator.mjs
   ```
 - [ ] `GraveYield/graveyield-protocol` reference baseline recorded (`main @ b7291c5ad2c101e4ef9ed23a02bace33f5a7b9fb`, PR #155).
 - [ ] Confirm `git status` is clean and no evidence output directory resides inside a git-tracked path.
@@ -66,7 +67,7 @@
   node --test scripts/d1/ext01_offline_validator.test.mjs
   ```
   Confirm all `106/106` tests pass locally prior to the window.
-- [ ] **Mandatory Schema Probe 02 prerequisite (`D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02`, PR #55):** Probe executed within unchanged `2026-12-15 08:00–09:00 UTC` (`16:00–17:00 PHT`), offline evidence handling/redaction/hashing/schema inspection completed during the `17:00–18:00 PHT` (`09:00–10:00 UTC`) review buffer, and `probe-summary.json` confirmed as satisfying the schema prerequisite (`encoding: "base64"`, `withContext: true`, `minContextSlot` envelope) before `18:00 PHT` (`10:00 UTC`). If incomplete, inconclusive, or blocked, EXT-01 remains `BLOCKED`.
+- [ ] **Mandatory Schema Probe 02 prerequisite (`D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02`, PR #55 / PR #59):** Documented Probe 02 outcome is **`SCHEMA_COMPATIBLE_OBSERVED`**, with all limitations preserved (sampled page returned zero accounts; account layout and 165-byte SPL Token account checks were not observed; pagination completeness and cursor stability were not tested; full enumeration, supply reconciliation, and EXT-01 readiness were not established). Confirm Probe 02 offline review artifacts are complete before `18:00 PHT` (`10:00 UTC`); if incomplete, EXT-01 remains `BLOCKED`.
 - [ ] **Post-run redaction, hashing & bound integrity procedures ready:** Confirm availability of the fail-closed redaction scanner (`EXT-01-evidence-handling.md` §1.5), empty-dir-safe `SHA256SUMS` generator covering `reports/bundle.json` and sanitized request/response artifacts (§1.6), and `--evidence-dir` bound integrity validation command (§2). Remember that SHA-256 checks establish supplied-manifest integrity only — never provider or request authenticity.
 
 ## 6. Explicit Stop Conditions (Halt Immediately -> `BLOCKED`)
