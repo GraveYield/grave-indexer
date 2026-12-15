@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// GraveYield Protocol — D-1-FISHIN-RO-001-EXT-01 Offline Validator
+// GraveYield Protocol — D-1-FISHIN-RO-001-EXT-01 Offline Validator (Amendment 07 / Option B2)
 //
 // Strictly offline, deterministic validator for captured or synthetic
-// Helius `getProgramAccountsV2` FISHIN LP-token account enumeration bundles.
+// Hybrid Option B2 FISHIN LP-token account enumeration bundles:
+//   1. getGenesisHash (Mainnet-Beta cluster identity)
+//   2. Initial getTokenSupply (finalized; sole anchor_slot source)
+//   3. Helius DAS getTokenAccounts (mint-indexed pubkey discovery; watermark >= anchor_slot)
+//   4. Core RPC getMultipleAccounts (finalized, base64, minContextSlot = anchor_slot; authoritative 165-byte SPL verification)
+//   5. Final getTokenSupply (finalized, minContextSlot = anchor_slot; zero-drift reconciliation)
 // Zero network imports, zero RPC calls, zero credentials required.
 
 import { createHash } from "node:crypto";
@@ -15,10 +20,10 @@ export const EXT01_CONSTANTS = Object.freeze({
   AUTH_ID: "D-1-FISHIN-RO-001-EXT-01",
   OPERATOR: "sethoshi18",
   EXECUTION_ENVIRONMENT: "owner-controlled Termux workspace",
-  WINDOW_START_UTC: "2026-12-15T18:00:00Z",
-  WINDOW_END_UTC: "2026-12-15T22:00:00Z",
-  WINDOW_START_MS: Date.UTC(2026, 11, 15, 18, 0, 0, 0),
-  WINDOW_END_MS: Date.UTC(2026, 11, 15, 22, 0, 0, 0),
+  WINDOW_START_UTC: "2026-12-16T02:00:00Z",
+  WINDOW_END_UTC: "2026-12-16T05:00:00Z",
+  WINDOW_START_MS: Date.UTC(2026, 11, 16, 2, 0, 0, 0),
+  WINDOW_END_MS: Date.UTC(2026, 11, 16, 5, 0, 0, 0),
   NETWORK: "solana:mainnet-beta",
   MAINNET_GENESIS_HASH: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
   PROVIDER: "helius",
@@ -30,8 +35,9 @@ export const EXT01_CONSTANTS = Object.freeze({
   APPROVED_HOSTNAME_REF: "D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01",
   PROVIDER_HOSTNAME_APPROVAL_STATUS: "OWNER_APPROVED_VIA_AMENDMENT_01",
   GENESIS_METHOD: "getGenesisHash",
-  METHOD: "getProgramAccountsV2",
   SUPPLY_METHOD: "getTokenSupply",
+  DISCOVERY_METHOD: "getTokenAccounts",
+  VERIFICATION_METHOD: "getMultipleAccounts",
   COMMITMENT: "finalized",
   ENCODING: "base64",
   POOL_ADDRESS: "B8XWXwV9gdt1VtCKEHW8TiwcVr6484z85dAajHUN28tP",
@@ -42,13 +48,13 @@ export const EXT01_CONSTANTS = Object.freeze({
   SPL_TOKEN_PROGRAM_ID: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
   SPL_TOKEN_ACCOUNT_SIZE: 165,
   SPL_TOKEN_MAX_DECIMALS: 255,
-  // Finding 3 (RESOLVED via D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01):
-  // Owner explicitly approved limit=1000 and max_pages=20 in
-  // docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-amendment-01-2026-12-11.md.
-  APPROVED_LIMIT: 1000,
-  APPROVED_MAX_PAGES: 20,
-  APPROVED_PAGINATION_LIMITS_REF: "D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01",
-  PAGINATION_LIMITS_APPROVAL_STATUS: "OWNER_APPROVED_VIA_AMENDMENT_01",
+  // Amendment 07 (Option B2 — Hybrid DAS discovery + finalized getMultipleAccounts verification):
+  APPROVED_DAS_LIMIT: 1000,
+  APPROVED_MAX_DAS_PAGES: 20,
+  APPROVED_GMA_BATCH_SIZE: 100,
+  APPROVED_MAX_GMA_BATCHES: 200,
+  APPROVED_TECHNICAL_SCOPE_REF: "D-1-FISHIN-RO-001-EXT-01-AMENDMENT-07",
+  TECHNICAL_SCOPE_APPROVAL_STATUS: "OWNER_APPROVED_VIA_AMENDMENT_07",
 });
 
 const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -66,19 +72,20 @@ const ALLOWED_CONFIG_KEYS = new Set([
   "expected_genesis_hash",
   "provider",
   "endpoint_secret_ref",
-  "method",
+  "discovery_method",
+  "verification_method",
   "commitment",
   "encoding",
   "pool_address",
   "token_program",
   "lp_mint",
-  "filters",
-  "with_context",
+  "show_zero_balance",
   "min_context_slot",
-  "limit",
-  "max_pages",
-  "pagination_limits_approval_ref",
-  "data_size_filter",
+  "das_limit",
+  "max_das_pages",
+  "gma_batch_size",
+  "max_gma_batches",
+  "technical_scope_approval_ref",
 ]);
 
 const ALLOWED_PROVIDER_IDENTITY_KEYS = new Set([
@@ -110,7 +117,6 @@ const ALLOWED_ANCHOR_PROVENANCE_KEYS = new Set([
   "timestamp_utc",
 ]);
 
-// Canonical request schemas only — legacy/duplicate aliases are rejected fail-closed.
 const ALLOWED_INITIAL_SUPPLY_REQUEST_KEYS = new Set([
   "provider",
   "method",
@@ -126,18 +132,24 @@ const ALLOWED_FINAL_SUPPLY_REQUEST_KEYS = new Set([
   "minContextSlot",
 ]);
 
-const ALLOWED_PAGE_REQUEST_KEYS = new Set([
+const ALLOWED_DAS_PAGE_REQUEST_KEYS = new Set([
   "provider",
   "method",
+  "mint",
+  "limit",
+  "cursor",
+  "options",
+]);
+
+const ALLOWED_DAS_OPTIONS_KEYS = new Set(["showZeroBalance"]);
+
+const ALLOWED_GMA_BATCH_REQUEST_KEYS = new Set([
+  "provider",
+  "method",
+  "pubkeys",
   "commitment",
   "encoding",
-  "token_program",
-  "lp_mint",
-  "filters",
-  "withContext",
   "minContextSlot",
-  "limit",
-  "paginationKey",
 ]);
 
 const ALLOWED_EVIDENCE_BINDING_KEYS = new Set([
@@ -145,7 +157,8 @@ const ALLOWED_EVIDENCE_BINDING_KEYS = new Set([
   "bundle_file",
   "genesis_file",
   "initial_supply_file",
-  "page_files",
+  "das_page_files",
+  "gma_batch_files",
   "final_supply_file",
   "request_files",
   "request_capture_mode",
@@ -154,7 +167,8 @@ const ALLOWED_EVIDENCE_BINDING_KEYS = new Set([
 const ALLOWED_REQUEST_FILES_KEYS = new Set([
   "genesis_file",
   "initial_supply_file",
-  "page_files",
+  "das_page_files",
+  "gma_batch_files",
   "final_supply_file",
 ]);
 
@@ -165,25 +179,27 @@ const ALLOWED_REQUEST_ARTIFACT_KEYS = new Set([
   "method",
   "commitment",
   "encoding",
-  "token_program",
   "lp_mint",
-  "filters",
-  "withContext",
-  "minContextSlot",
+  "mint",
   "limit",
-  "paginationKey",
+  "cursor",
+  "options",
+  "pubkeys",
+  "minContextSlot",
 ]);
-
-const REJECTED_PAGE_REQUEST_ALIASES = Object.freeze({
-  programId: "token_program",
-  with_context: "withContext",
-  min_context_slot: "minContextSlot",
-  pagination_key: "paginationKey",
-});
 
 const REJECTED_FINAL_SUPPLY_ALIASES = Object.freeze({
   min_context_slot: "minContextSlot",
 });
+
+const REJECTED_GMA_REQUEST_ALIASES = Object.freeze({
+  min_context_slot: "minContextSlot",
+  addresses: "pubkeys",
+});
+
+function codepointCompare(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
 
 function rejectUnknownKeys(obj, allowedSet, code, label, fail, aliasMap = null) {
   for (const key of Object.keys(obj)) {
@@ -364,29 +380,20 @@ export function parseRawU64(val) {
   if (typeof val === "bigint") {
     return val >= 0n && val <= U64_MAX ? val : null;
   }
+  if (typeof val === "number") {
+    if (!Number.isSafeInteger(val) || val < 0) return null;
+    const n = BigInt(val);
+    return n >= 0n && n <= U64_MAX ? n : null;
+  }
   if (typeof val !== "string" || !/^\d+$/.test(val)) return null;
   const n = BigInt(val);
   return n >= 0n && n <= U64_MAX ? n : null;
 }
 
-function isApprovedMintFilterList(filters) {
-  if (!Array.isArray(filters) || filters.length !== 1) return false;
-  const f = filters[0];
-  if (!f || typeof f !== "object" || Array.isArray(f)) return false;
-  const fKeys = Object.keys(f);
-  if (fKeys.length !== 1 || fKeys[0] !== "memcmp") return false;
-  const m = f.memcmp;
-  if (!m || typeof m !== "object" || Array.isArray(m)) return false;
-  const mKeys = Object.keys(m);
-  if (mKeys.length !== 2 || !mKeys.includes("offset") || !mKeys.includes("bytes")) return false;
-  return m.offset === 0 && m.bytes === EXT01_CONSTANTS.LP_MINT;
-}
-
 /**
- * Validate and decode one SPL Token account record.
+ * Validate and decode one Classic SPL Token account record.
  * Strictly pinned to raw base64 tuple `[base64String, "base64"]` (165-byte SPL Token layout)
- * with `account.executable === false`. Unbound `jsonParsed`, `base58`, or `base64+zstd`
- * encodings are rejected fail-closed.
+ * with `account.owner === Tokenkeg...` and `account.executable === false`.
  */
 export function validateTokenAccountRecord(record, expectedLpMint = EXT01_CONSTANTS.LP_MINT) {
   if (!record || typeof record !== "object") {
@@ -411,7 +418,6 @@ export function validateTokenAccountRecord(record, expectedLpMint = EXT01_CONSTA
     };
   }
 
-  // Strictly pinned raw base64 tuple only
   if (!Array.isArray(acct.data)) {
     return { ok: false, pubkey, reason: "unsupported_or_malformed_account_data" };
   }
@@ -452,7 +458,6 @@ export function validateTokenAccountRecord(record, expectedLpMint = EXT01_CONSTA
 }
 
 function validateGenesisOperation(genesis, fail) {
-  // Finding 2: Reject legacy plain-string bypass; require structured genesis operation evidence.
   if (!genesis || typeof genesis !== "object" || Array.isArray(genesis)) {
     fail(
       "invalid_genesis_operation",
@@ -462,7 +467,6 @@ function validateGenesisOperation(genesis, fail) {
   }
   rejectUnknownKeys(genesis, ALLOWED_GENESIS_KEYS, "unapproved_genesis_field", "bundle.genesis_hash", fail);
 
-  // Validate genesis.request metadata
   const req = genesis.request;
   if (!req || typeof req !== "object" || Array.isArray(req)) {
     fail("missing_genesis_request_metadata", "genesis_hash is missing required request metadata object (provider, method)");
@@ -527,7 +531,8 @@ function validateSupplyResponse(resp, label, minSlot = null) {
   if (minSlot !== null && slot < minSlot) {
     return { ok: false, reason: `${label}_slot_below_anchor:${slot}<${minSlot}` };
   }
-  const amount = parseRawU64(resp.result?.value?.amount);
+  const rawAmt = resp.result?.value?.amount;
+  const amount = typeof rawAmt === "string" ? parseRawU64(rawAmt) : null;
   if (amount === null) {
     return { ok: false, reason: `${label}_invalid_supply_amount` };
   }
@@ -571,74 +576,95 @@ function validateSupplyRequestEvidence(req, label, requiredMinContextSlot, fail)
   }
 }
 
-/**
- * Mandatory per-page request evidence and sequential cursor-chain validation.
- * Every page must supply a complete canonical request object proving the approved
- * parameters, pinned base64 encoding, and exact cursor continuity from the preceding page.
- */
-function validatePageRequestEvidence(req, pageNum, anchorSlot, expectedInputCursor, targetLimit, fail) {
+function validateDasPageRequestEvidence(req, pageNum, expectedInputCursor, targetDasLimit, fail) {
   if (!req || typeof req !== "object" || Array.isArray(req)) {
-    fail("missing_page_request_metadata", `Page ${pageNum} is missing required request metadata object`);
+    fail("missing_das_page_request_metadata", `DAS page ${pageNum} is missing required request metadata object`);
+    return;
+  }
+  rejectUnknownKeys(req, ALLOWED_DAS_PAGE_REQUEST_KEYS, "unapproved_das_page_request_field", `DAS page ${pageNum} request`, fail);
+
+  if (req.provider !== EXT01_CONSTANTS.PROVIDER) {
+    fail("das_request_config_mismatch", `DAS page ${pageNum} request provider must be ${EXT01_CONSTANTS.PROVIDER}, got ${String(req.provider)}`);
+  }
+  if (req.method !== EXT01_CONSTANTS.DISCOVERY_METHOD) {
+    fail("das_request_config_mismatch", `DAS page ${pageNum} request method must be ${EXT01_CONSTANTS.DISCOVERY_METHOD}, got ${String(req.method)}`);
+  }
+  if (req.mint !== EXT01_CONSTANTS.LP_MINT) {
+    fail("das_request_config_mismatch", `DAS page ${pageNum} request mint must be ${EXT01_CONSTANTS.LP_MINT}, got ${String(req.mint)}`);
+  }
+  if (!Number.isInteger(req.limit) || req.limit !== targetDasLimit) {
+    fail("das_request_config_mismatch", `DAS page ${pageNum} request limit must be ${targetDasLimit}, got ${String(req.limit)}`);
+  }
+  if (!req.options || typeof req.options !== "object" || Array.isArray(req.options)) {
+    fail("das_request_config_mismatch", `DAS page ${pageNum} request options must be { showZeroBalance: true }`);
+  } else {
+    rejectUnknownKeys(req.options, ALLOWED_DAS_OPTIONS_KEYS, "unapproved_das_options_field", `DAS page ${pageNum} request.options`, fail);
+    if (req.options.showZeroBalance !== true) {
+      fail("das_request_config_mismatch", `DAS page ${pageNum} request options.showZeroBalance must be true`);
+    }
+  }
+
+  const inputCursor = req.cursor;
+  if (pageNum === 1) {
+    if (inputCursor !== undefined && inputCursor !== null) {
+      fail("invalid_das_page1_input_cursor", `DAS page 1 request must have no input cursor (omitted or null), got ${String(inputCursor)}`);
+    }
+  } else {
+    if (typeof inputCursor !== "string" || inputCursor.trim() === "") {
+      fail("missing_or_invalid_das_input_cursor", `DAS page ${pageNum} request must supply non-empty string cursor from page ${pageNum - 1}`);
+    } else if (inputCursor !== expectedInputCursor) {
+      fail(
+        "das_cursor_chain_mismatch",
+        `DAS page ${pageNum} request cursor (${inputCursor}) does not match page ${pageNum - 1} returned cursor (${String(expectedInputCursor)})`,
+      );
+    }
+  }
+}
+
+function validateGmaBatchRequestEvidence(req, batchNum, anchorSlot, expectedBatchPubkeys, targetGmaBatchSize, fail) {
+  if (!req || typeof req !== "object" || Array.isArray(req)) {
+    fail("missing_gma_batch_request_metadata", `GMA batch ${batchNum} is missing required request metadata object`);
     return;
   }
   rejectUnknownKeys(
     req,
-    ALLOWED_PAGE_REQUEST_KEYS,
-    "unapproved_page_request_field",
-    `Page ${pageNum} request`,
+    ALLOWED_GMA_BATCH_REQUEST_KEYS,
+    "unapproved_gma_batch_request_field",
+    `GMA batch ${batchNum} request`,
     fail,
-    REJECTED_PAGE_REQUEST_ALIASES,
+    REJECTED_GMA_REQUEST_ALIASES,
   );
 
   if (req.provider !== EXT01_CONSTANTS.PROVIDER) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request provider must be ${EXT01_CONSTANTS.PROVIDER}, got ${String(req.provider)}`);
+    fail("gma_request_config_mismatch", `GMA batch ${batchNum} request provider must be ${EXT01_CONSTANTS.PROVIDER}, got ${String(req.provider)}`);
   }
-  if (req.method !== EXT01_CONSTANTS.METHOD) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request method must be ${EXT01_CONSTANTS.METHOD}, got ${String(req.method)}`);
+  if (req.method !== EXT01_CONSTANTS.VERIFICATION_METHOD) {
+    fail("gma_request_config_mismatch", `GMA batch ${batchNum} request method must be ${EXT01_CONSTANTS.VERIFICATION_METHOD}, got ${String(req.method)}`);
   }
   if (req.commitment !== EXT01_CONSTANTS.COMMITMENT) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request commitment must be ${EXT01_CONSTANTS.COMMITMENT}, got ${String(req.commitment)}`);
+    fail("gma_request_config_mismatch", `GMA batch ${batchNum} request commitment must be ${EXT01_CONSTANTS.COMMITMENT}, got ${String(req.commitment)}`);
   }
   if (req.encoding !== EXT01_CONSTANTS.ENCODING) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request encoding must be ${EXT01_CONSTANTS.ENCODING}, got ${String(req.encoding)}`);
-  }
-  if (req.token_program !== EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID) {
-    fail(
-      "page_request_config_mismatch",
-      `Page ${pageNum} request token_program must be ${EXT01_CONSTANTS.SPL_TOKEN_PROGRAM_ID}, got ${String(req.token_program)}`,
-    );
-  }
-  if (req.lp_mint !== EXT01_CONSTANTS.LP_MINT) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request lp_mint must be ${EXT01_CONSTANTS.LP_MINT}, got ${String(req.lp_mint)}`);
-  }
-  if (req.withContext !== true) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request withContext must be true, got ${String(req.withContext)}`);
-  }
-  if (!isApprovedMintFilterList(req.filters)) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request filters must be exact LP mint memcmp at offset 0 with no dataSize filter`);
-  }
-  if (!Number.isInteger(req.limit) || req.limit !== targetLimit) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request limit must be ${targetLimit}, got ${String(req.limit)}`);
+    fail("gma_request_config_mismatch", `GMA batch ${batchNum} request encoding must be ${EXT01_CONSTANTS.ENCODING}, got ${String(req.encoding)}`);
   }
   if (!Number.isSafeInteger(req.minContextSlot) || req.minContextSlot < 0) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request minContextSlot must be a non-negative integer, got ${String(req.minContextSlot)}`);
+    fail("gma_request_config_mismatch", `GMA batch ${batchNum} request minContextSlot must be a non-negative integer, got ${String(req.minContextSlot)}`);
   } else if (anchorSlot !== null && req.minContextSlot !== anchorSlot) {
-    fail("page_request_config_mismatch", `Page ${pageNum} request minContextSlot (${req.minContextSlot}) !== anchor_slot (${anchorSlot})`);
+    fail("gma_request_config_mismatch", `GMA batch ${batchNum} request minContextSlot (${req.minContextSlot}) !== anchor_slot (${anchorSlot})`);
   }
 
-  // Sequential cursor-chain continuity (canonical paginationKey only)
-  const inputCursor = req.paginationKey;
-  if (pageNum === 1) {
-    if (inputCursor !== undefined && inputCursor !== null) {
-      fail("invalid_page1_input_cursor", `Page 1 request must have no input paginationKey (omitted or null), got ${String(inputCursor)}`);
-    }
-  } else {
-    if (typeof inputCursor !== "string" || inputCursor.trim() === "") {
-      fail("missing_or_invalid_input_cursor", `Page ${pageNum} request must supply non-empty string paginationKey from page ${pageNum - 1}`);
-    } else if (inputCursor !== expectedInputCursor) {
+  if (!Array.isArray(req.pubkeys) || req.pubkeys.length === 0) {
+    fail("gma_request_config_mismatch", `GMA batch ${batchNum} request pubkeys must be a non-empty array`);
+  } else if (req.pubkeys.length > targetGmaBatchSize) {
+    fail("gma_batch_size_exceeded", `GMA batch ${batchNum} request pubkeys length (${req.pubkeys.length}) exceeds cap ${targetGmaBatchSize}`);
+  } else if (expectedBatchPubkeys !== null) {
+    if (
+      req.pubkeys.length !== expectedBatchPubkeys.length ||
+      req.pubkeys.some((pk, idx) => pk !== expectedBatchPubkeys[idx])
+    ) {
       fail(
-        "cursor_chain_mismatch",
-        `Page ${pageNum} request paginationKey (${inputCursor}) does not match page ${pageNum - 1} returned paginationKey (${String(expectedInputCursor)})`,
+        "gma_pubkey_coverage_mismatch",
+        `GMA batch ${batchNum} request pubkeys do not match the deterministic codepoint-sorted slice of DAS-discovered pubkeys`,
       );
     }
   }
@@ -651,15 +677,10 @@ function stableCanonicalJson(value) {
   if (Array.isArray(value)) {
     return `[${value.map((v) => stableCanonicalJson(v)).join(",")}]`;
   }
-  const keys = Object.keys(value).sort();
+  const keys = Object.keys(value).sort(codepointCompare);
   return `{${keys.map((k) => `${JSON.stringify(k)}:${stableCanonicalJson(value[k])}`).join(",")}}`;
 }
 
-/**
- * Strictly resolve a canonical relative path inside evidenceRootReal.
- * Rejects absolute paths, backslashes, `..`, `./`, non-canonical paths, and symlinks
- * anywhere along the directory chain or at the target file.
- */
 function resolveSafeEvidencePath(evidenceRootReal, relPath) {
   if (typeof relPath !== "string" || relPath.trim() === "" || isAbsolute(relPath)) {
     return null;
@@ -700,10 +721,6 @@ function resolveSafeEvidencePath(evidenceRootReal, relPath) {
   }
 }
 
-/**
- * Resolve an external CLI `--input` path into a canonical relative path inside evidenceRootReal,
- * rejecting any symlink component or escape outside evidenceRootReal.
- */
 function resolveSafeInputPathWithinEvidenceDir(evidenceRootReal, inputPath) {
   if (typeof inputPath !== "string" || inputPath.trim() === "") return null;
   let absInput;
@@ -714,10 +731,8 @@ function resolveSafeInputPathWithinEvidenceDir(evidenceRootReal, inputPath) {
     const realInput = realpathSync(absInput);
     const rel = relative(evidenceRootReal, realInput).replace(/\\/g, "/");
     if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
-    // Re-validate via segment-by-segment symlink-free resolution from evidenceRootReal
     const safe = resolveSafeEvidencePath(evidenceRootReal, rel);
     if (!safe || safe.absPath !== realInput) return null;
-    // Ensure the raw inputPath itself did not traverse a symlinked parent dir that differs from realInput
     const expectedFull = evidenceRootReal + sep + rel.split("/").join(sep);
     if (realInput !== expectedFull) return null;
     return safe;
@@ -803,35 +818,33 @@ function validateSingleRequestArtifact({
     if (expectedRequestObj.minContextSlot !== undefined && artifact.minContextSlot !== expectedRequestObj.minContextSlot) {
       fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) minContextSlot mismatch`);
     }
-  } else if (expectedMethod === EXT01_CONSTANTS.METHOD) {
+  } else if (expectedMethod === EXT01_CONSTANTS.DISCOVERY_METHOD) {
+    if (artifact.mint !== expectedRequestObj.mint) {
+      fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) mint mismatch`);
+    }
+    if (artifact.limit !== expectedRequestObj.limit) {
+      fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) limit mismatch`);
+    }
+    if (stableCanonicalJson(artifact.options) !== stableCanonicalJson(expectedRequestObj.options)) {
+      fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) options mismatch`);
+    }
+    const expectedCursor = expectedRequestObj.cursor ?? null;
+    const actualCursor = artifact.cursor ?? null;
+    if (actualCursor !== expectedCursor) {
+      fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) cursor mismatch`);
+    }
+  } else if (expectedMethod === EXT01_CONSTANTS.VERIFICATION_METHOD) {
     if (artifact.commitment !== expectedRequestObj.commitment) {
       fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) commitment mismatch`);
     }
     if (artifact.encoding !== expectedRequestObj.encoding) {
       fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) encoding mismatch`);
     }
-    if (artifact.token_program !== expectedRequestObj.token_program) {
-      fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) token_program mismatch`);
-    }
-    if (artifact.lp_mint !== expectedRequestObj.lp_mint) {
-      fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) lp_mint mismatch`);
-    }
-    if (stableCanonicalJson(artifact.filters) !== stableCanonicalJson(expectedRequestObj.filters)) {
-      fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) filters mismatch`);
-    }
-    if (artifact.limit !== expectedRequestObj.limit) {
-      fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) limit mismatch`);
-    }
-    if (artifact.withContext !== expectedRequestObj.withContext) {
-      fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) withContext mismatch`);
-    }
     if (artifact.minContextSlot !== expectedRequestObj.minContextSlot) {
       fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) minContextSlot mismatch`);
     }
-    const expectedCursor = expectedRequestObj.paginationKey ?? null;
-    const actualCursor = artifact.paginationKey ?? null;
-    if (actualCursor !== expectedCursor) {
-      fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) paginationKey mismatch`);
+    if (stableCanonicalJson(artifact.pubkeys) !== stableCanonicalJson(expectedRequestObj.pubkeys)) {
+      fail("request_artifact_mismatch", `Request artifact "${relPath}" (${expectedOpLabel}) pubkeys mismatch`);
     }
   }
 }
@@ -923,7 +936,6 @@ function validateEvidenceBinding(bundle, evidenceDir, opts, fail) {
     shaMap.set(norm, digest);
   }
 
-  // Verify every file listed in SHA256SUMS exists safely inside evidenceDir and matches its SHA-256 digest
   const verifiedDigestMap = new Map();
   let verifiedFiles = 0;
   for (const [rel, expectedDigest] of shaMap.entries()) {
@@ -942,8 +954,6 @@ function validateEvidenceBinding(bundle, evidenceDir, opts, fail) {
     verifiedFiles++;
   }
 
-  // Finding 1: Require exact input bundle to be inside evidenceDir, covered by SHA256SUMS,
-  // digest-verified, and identical to the parsed bundle content.
   const bundleRelFromBinding = binding.bundle_file;
   const bundleResolved = resolveSafeEvidencePath(rootReal, bundleRelFromBinding);
   if (!bundleResolved) {
@@ -967,10 +977,7 @@ function validateEvidenceBinding(bundle, evidenceDir, opts, fail) {
       }
     }
     if (!shaMap.has(bundleResolved.relPath)) {
-      fail(
-        "missing_bundle_sha256_entry",
-        `Input bundle "${bundleResolved.relPath}" is not covered by SHA256SUMS`,
-      );
+      fail("missing_bundle_sha256_entry", `Input bundle "${bundleResolved.relPath}" is not covered by SHA256SUMS`);
     } else if (verifiedDigestMap.has(bundleResolved.relPath)) {
       const diskBytes = readFileSync(bundleResolved.absPath);
       if (opts.inputRawBytes instanceof Uint8Array) {
@@ -1039,19 +1046,37 @@ function validateEvidenceBinding(bundle, evidenceDir, opts, fail) {
     }
   }
 
-  // Bind every page raw response
-  const pages = Array.isArray(bundle.pages) ? bundle.pages : [];
-  if (!Array.isArray(binding.page_files) || binding.page_files.length !== pages.length) {
+  // Bind every DAS discovery page raw response
+  const dasPages = Array.isArray(bundle.das_pages) ? bundle.das_pages : [];
+  if (!Array.isArray(binding.das_page_files) || binding.das_page_files.length !== dasPages.length) {
     fail(
       "invalid_evidence_binding",
-      `evidence_binding.page_files length (${Array.isArray(binding.page_files) ? binding.page_files.length : "non-array"}) must equal bundle.pages.length (${pages.length})`,
+      `evidence_binding.das_page_files length (${Array.isArray(binding.das_page_files) ? binding.das_page_files.length : "non-array"}) must equal bundle.das_pages.length (${dasPages.length})`,
     );
   } else {
-    for (let i = 0; i < pages.length; i++) {
-      const pageRaw = readAndBindJson(binding.page_files[i], `page_files[${i}]`);
-      if (pageRaw !== null && pages[i] && typeof pages[i] === "object") {
-        if (stableCanonicalJson(pageRaw.parsed?.result) !== stableCanonicalJson(pages[i].result)) {
-          fail("evidence_payload_mismatch", `page_files[${i}] result does not match bundle.pages[${i}].result`);
+    for (let i = 0; i < dasPages.length; i++) {
+      const pageRaw = readAndBindJson(binding.das_page_files[i], `das_page_files[${i}]`);
+      if (pageRaw !== null && dasPages[i] && typeof dasPages[i] === "object") {
+        if (stableCanonicalJson(pageRaw.parsed?.result) !== stableCanonicalJson(dasPages[i].result)) {
+          fail("evidence_payload_mismatch", `das_page_files[${i}] result does not match bundle.das_pages[${i}].result`);
+        }
+      }
+    }
+  }
+
+  // Bind every GMA verification batch raw response
+  const gmaBatches = Array.isArray(bundle.gma_batches) ? bundle.gma_batches : [];
+  if (!Array.isArray(binding.gma_batch_files) || binding.gma_batch_files.length !== gmaBatches.length) {
+    fail(
+      "invalid_evidence_binding",
+      `evidence_binding.gma_batch_files length (${Array.isArray(binding.gma_batch_files) ? binding.gma_batch_files.length : "non-array"}) must equal bundle.gma_batches.length (${gmaBatches.length})`,
+    );
+  } else {
+    for (let i = 0; i < gmaBatches.length; i++) {
+      const batchRaw = readAndBindJson(binding.gma_batch_files[i], `gma_batch_files[${i}]`);
+      if (batchRaw !== null && gmaBatches[i] && typeof gmaBatches[i] === "object") {
+        if (stableCanonicalJson(batchRaw.parsed?.result) !== stableCanonicalJson(gmaBatches[i].result)) {
+          fail("evidence_payload_mismatch", `gma_batch_files[${i}] result does not match bundle.gma_batches[${i}].result`);
         }
       }
     }
@@ -1065,7 +1090,7 @@ function validateEvidenceBinding(bundle, evidenceDir, opts, fail) {
     }
   }
 
-  // Finding 6: Sanitized request artifact binding vs. operator-recorded-only mode
+  // Sanitized request artifact binding
   const captureMode = binding.request_capture_mode;
   if (
     captureMode !== undefined &&
@@ -1135,24 +1160,50 @@ function validateEvidenceBinding(bundle, evidenceDir, opts, fail) {
       }
       seq++;
 
-      if (!Array.isArray(rf.page_files) || rf.page_files.length !== pages.length) {
+      if (!Array.isArray(rf.das_page_files) || rf.das_page_files.length !== dasPages.length) {
         fail(
           "missing_request_artifact",
-          `evidence_binding.request_files.page_files length (${Array.isArray(rf.page_files) ? rf.page_files.length : "non-array"}) must equal bundle.pages.length (${pages.length})`,
+          `evidence_binding.request_files.das_page_files length (${Array.isArray(rf.das_page_files) ? rf.das_page_files.length : "non-array"}) must equal bundle.das_pages.length (${dasPages.length})`,
         );
       } else {
-        for (let i = 0; i < pages.length; i++) {
-          const pageReq = readAndBindJson(rf.page_files[i], `request_files.page_files[${i}]`);
+        for (let i = 0; i < dasPages.length; i++) {
+          const pageReq = readAndBindJson(rf.das_page_files[i], `request_files.das_page_files[${i}]`);
           if (pageReq !== null) {
             validateSingleRequestArtifact({
               artifact: pageReq.parsed,
               rawText: pageReq.rawText,
               relPath: pageReq.relPath,
-              expectedOpLabel: `pages[${i}]`,
+              expectedOpLabel: `das_pages[${i}]`,
               expectedSequence: seq,
-              expectedTimestamp: pages[i]?.request_timestamp_utc,
-              expectedMethod: EXT01_CONSTANTS.METHOD,
-              expectedRequestObj: pages[i]?.request,
+              expectedTimestamp: dasPages[i]?.request_timestamp_utc,
+              expectedMethod: EXT01_CONSTANTS.DISCOVERY_METHOD,
+              expectedRequestObj: dasPages[i]?.request,
+              seenOpIds,
+              fail,
+            });
+          }
+          seq++;
+        }
+      }
+
+      if (!Array.isArray(rf.gma_batch_files) || rf.gma_batch_files.length !== gmaBatches.length) {
+        fail(
+          "missing_request_artifact",
+          `evidence_binding.request_files.gma_batch_files length (${Array.isArray(rf.gma_batch_files) ? rf.gma_batch_files.length : "non-array"}) must equal bundle.gma_batches.length (${gmaBatches.length})`,
+        );
+      } else {
+        for (let i = 0; i < gmaBatches.length; i++) {
+          const batchReq = readAndBindJson(rf.gma_batch_files[i], `request_files.gma_batch_files[${i}]`);
+          if (batchReq !== null) {
+            validateSingleRequestArtifact({
+              artifact: batchReq.parsed,
+              rawText: batchReq.rawText,
+              relPath: batchReq.relPath,
+              expectedOpLabel: `gma_batches[${i}]`,
+              expectedSequence: seq,
+              expectedTimestamp: gmaBatches[i]?.request_timestamp_utc,
+              expectedMethod: EXT01_CONSTANTS.VERIFICATION_METHOD,
+              expectedRequestObj: gmaBatches[i]?.request,
               seenOpIds,
               fail,
             });
@@ -1193,10 +1244,10 @@ function validateEvidenceBinding(bundle, evidenceDir, opts, fail) {
 }
 
 /**
- * Validate a complete EXT-01 run bundle offline.
+ * Validate a complete EXT-01 Amendment 07 (Option B2) run bundle offline.
  * Returns a deterministic classification:
  *   - "PARTIALLY VERIFIED" (maximum possible ceiling for EXT-01)
- *   - "BLOCKED" (any failure, anomaly, missing owner approval, incomplete pagination, or mismatch)
+ *   - "BLOCKED" (any failure, anomaly, missing owner approval, lag, incomplete pagination, or mismatch)
  */
 export function validateExt01Bundle(bundle, opts = {}) {
   const failures = [];
@@ -1212,42 +1263,41 @@ export function validateExt01Bundle(bundle, opts = {}) {
     };
   }
 
-  // Resolve governance approval policies:
-  // - Finding 3 (pagination limits): canonically owner-approved via D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01.
-  // - Finding 5 (Helius hostname): canonically owner-approved via D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01.
-  const defaultLimitsPolicy =
-    EXT01_CONSTANTS.APPROVED_PAGINATION_LIMITS_REF !== null
-      ? {
-          approval_ref: EXT01_CONSTANTS.APPROVED_PAGINATION_LIMITS_REF,
-          limit: EXT01_CONSTANTS.APPROVED_LIMIT,
-          max_pages: EXT01_CONSTANTS.APPROVED_MAX_PAGES,
-        }
-      : null;
+  const defaultScopePolicy = {
+    approval_ref: EXT01_CONSTANTS.APPROVED_TECHNICAL_SCOPE_REF,
+    das_limit: EXT01_CONSTANTS.APPROVED_DAS_LIMIT,
+    max_das_pages: EXT01_CONSTANTS.APPROVED_MAX_DAS_PAGES,
+    gma_batch_size: EXT01_CONSTANTS.APPROVED_GMA_BATCH_SIZE,
+    max_gma_batches: EXT01_CONSTANTS.APPROVED_MAX_GMA_BATCHES,
+  };
 
-  const limitsPolicy =
-    opts.approvedPaginationLimits === null
+  const scopePolicy =
+    opts.approvedTechnicalScope === null
       ? null
-      : opts.approvedPaginationLimits &&
-          typeof opts.approvedPaginationLimits === "object" &&
-          typeof opts.approvedPaginationLimits.approval_ref === "string" &&
-          opts.approvedPaginationLimits.approval_ref.trim() !== "" &&
-          Number.isInteger(opts.approvedPaginationLimits.limit) &&
-          opts.approvedPaginationLimits.limit >= 1 &&
-          Number.isInteger(opts.approvedPaginationLimits.max_pages) &&
-          opts.approvedPaginationLimits.max_pages >= 1
-        ? opts.approvedPaginationLimits
-        : defaultLimitsPolicy;
+      : opts.approvedTechnicalScope &&
+          typeof opts.approvedTechnicalScope === "object" &&
+          typeof opts.approvedTechnicalScope.approval_ref === "string" &&
+          opts.approvedTechnicalScope.approval_ref.trim() !== "" &&
+          Number.isInteger(opts.approvedTechnicalScope.das_limit) &&
+          opts.approvedTechnicalScope.das_limit >= 1 &&
+          Number.isInteger(opts.approvedTechnicalScope.max_das_pages) &&
+          opts.approvedTechnicalScope.max_das_pages >= 1 &&
+          Number.isInteger(opts.approvedTechnicalScope.gma_batch_size) &&
+          opts.approvedTechnicalScope.gma_batch_size >= 1 &&
+          Number.isInteger(opts.approvedTechnicalScope.max_gma_batches) &&
+          opts.approvedTechnicalScope.max_gma_batches >= 1
+        ? opts.approvedTechnicalScope
+        : defaultScopePolicy;
 
-  const targetLimit = limitsPolicy ? limitsPolicy.limit : EXT01_CONSTANTS.APPROVED_LIMIT;
-  const targetMaxPages = limitsPolicy ? limitsPolicy.max_pages : EXT01_CONSTANTS.APPROVED_MAX_PAGES;
+  const targetDasLimit = scopePolicy ? scopePolicy.das_limit : EXT01_CONSTANTS.APPROVED_DAS_LIMIT;
+  const targetMaxDasPages = scopePolicy ? scopePolicy.max_das_pages : EXT01_CONSTANTS.APPROVED_MAX_DAS_PAGES;
+  const targetGmaBatchSize = scopePolicy ? scopePolicy.gma_batch_size : EXT01_CONSTANTS.APPROVED_GMA_BATCH_SIZE;
+  const targetMaxGmaBatches = scopePolicy ? scopePolicy.max_gma_batches : EXT01_CONSTANTS.APPROVED_MAX_GMA_BATCHES;
 
-  const defaultHostnamePolicy =
-    EXT01_CONSTANTS.APPROVED_HOSTNAME_REF !== null && EXT01_CONSTANTS.APPROVED_HELIUS_HOSTNAMES.length > 0
-      ? {
-          approval_ref: EXT01_CONSTANTS.APPROVED_HOSTNAME_REF,
-          allowlist: EXT01_CONSTANTS.APPROVED_HELIUS_HOSTNAMES,
-        }
-      : null;
+  const defaultHostnamePolicy = {
+    approval_ref: EXT01_CONSTANTS.APPROVED_HOSTNAME_REF,
+    allowlist: EXT01_CONSTANTS.APPROVED_HELIUS_HOSTNAMES,
+  };
 
   const hostnamePolicy =
     opts.approvedProviderHostname === null
@@ -1264,39 +1314,21 @@ export function validateExt01Bundle(bundle, opts = {}) {
           }
         : defaultHostnamePolicy;
 
-  // 0. Caller option bounds — never permit overriding active pagination limits
-  if (opts.maxPages !== undefined) {
-    if (!Number.isInteger(opts.maxPages) || opts.maxPages < 1) {
-      fail("caller_max_pages_override_rejected", `Caller maxPages must equal ${targetMaxPages}, got ${String(opts.maxPages)}`);
-    } else if (opts.maxPages > targetMaxPages) {
-      fail(
-        "caller_max_pages_exceeds_cap",
-        `Caller maxPages ${opts.maxPages} exceeds configured cap ${targetMaxPages}`,
-      );
-    } else if (opts.maxPages !== targetMaxPages) {
-      fail(
-        "caller_max_pages_override_rejected",
-        `Caller maxPages ${opts.maxPages} cannot alter configured cap ${targetMaxPages}`,
-      );
-    }
+  // 0. Caller option bounds — never permit overriding active Amendment 07 bounds
+  if (opts.maxDasPages !== undefined && opts.maxDasPages !== targetMaxDasPages) {
+    fail("caller_max_das_pages_override_rejected", `Caller maxDasPages must equal ${targetMaxDasPages}, got ${String(opts.maxDasPages)}`);
   }
-  if (opts.limit !== undefined) {
-    if (!Number.isInteger(opts.limit) || opts.limit < 1) {
-      fail("caller_limit_override_rejected", `Caller limit must equal ${targetLimit}, got ${String(opts.limit)}`);
-    } else if (opts.limit > targetLimit) {
-      fail(
-        "caller_limit_exceeds_cap",
-        `Caller limit ${opts.limit} exceeds configured limit ${targetLimit}`,
-      );
-    } else if (opts.limit !== targetLimit) {
-      fail(
-        "caller_limit_override_rejected",
-        `Caller limit ${opts.limit} cannot alter configured limit ${targetLimit}`,
-      );
-    }
+  if (opts.dasLimit !== undefined && opts.dasLimit !== targetDasLimit) {
+    fail("caller_das_limit_override_rejected", `Caller dasLimit must equal ${targetDasLimit}, got ${String(opts.dasLimit)}`);
+  }
+  if (opts.gmaBatchSize !== undefined && opts.gmaBatchSize !== targetGmaBatchSize) {
+    fail("caller_gma_batch_size_override_rejected", `Caller gmaBatchSize must equal ${targetGmaBatchSize}, got ${String(opts.gmaBatchSize)}`);
+  }
+  if (opts.maxGmaBatches !== undefined && opts.maxGmaBatches !== targetMaxGmaBatches) {
+    fail("caller_max_gma_batches_override_rejected", `Caller maxGmaBatches must equal ${targetMaxGmaBatches}, got ${String(opts.maxGmaBatches)}`);
   }
 
-  // 1. Authorization, Operator, Execution Environment & Structured Cluster Identity Gate
+  // 1. Authorization, Operator, Execution Environment & Cluster Identity
   if (bundle.authorization_id !== EXT01_CONSTANTS.AUTH_ID) {
     fail("invalid_authorization_id", `Expected authorization_id ${EXT01_CONSTANTS.AUTH_ID}, got ${String(bundle.authorization_id)}`);
   }
@@ -1310,10 +1342,9 @@ export function validateExt01Bundle(bundle, opts = {}) {
     );
   }
 
-  // Finding 2: Structured Mainnet-Beta genesis operation (cluster identity only; distinct from provider identity)
   const genesisCheck = validateGenesisOperation(bundle.genesis_hash, fail);
 
-  // Finding 5: Safe Provider Identity Gate (distinct from cluster genesis hash; fail closed without owner hostname approval)
+  // Safe Provider Identity Gate
   let providerHostnameApprovalStatus = hostnamePolicy ? "UNVERIFIED_OR_MISMATCHED" : "UNAPPROVED_PENDING_OWNER_CONFIRMATION";
   const pid = bundle.provider_identity;
   if (!pid || typeof pid !== "object" || Array.isArray(pid)) {
@@ -1324,16 +1355,10 @@ export function validateExt01Bundle(bundle, opts = {}) {
       fail("invalid_provider_identity", `provider_identity.provider must be ${EXT01_CONSTANTS.PROVIDER}, got ${String(pid.provider)}`);
     }
     if (pid.endpoint_secret_ref !== EXT01_CONSTANTS.ENDPOINT_SECRET_REF) {
-      fail(
-        "invalid_provider_identity",
-        `provider_identity.endpoint_secret_ref must be ${EXT01_CONSTANTS.ENDPOINT_SECRET_REF}, got ${String(pid.endpoint_secret_ref)}`,
-      );
+      fail("invalid_provider_identity", `provider_identity.endpoint_secret_ref must be ${EXT01_CONSTANTS.ENDPOINT_SECRET_REF}, got ${String(pid.endpoint_secret_ref)}`);
     }
     if (pid.classification_method !== "hostname_allowlist") {
-      fail(
-        "invalid_provider_identity",
-        `provider_identity.classification_method must be "hostname_allowlist", got ${String(pid.classification_method)}`,
-      );
+      fail("invalid_provider_identity", `provider_identity.classification_method must be "hostname_allowlist", got ${String(pid.classification_method)}`);
     }
     if (typeof pid.endpoint_hostname !== "string" || pid.endpoint_hostname.trim() === "") {
       fail("invalid_provider_identity", "provider_identity.endpoint_hostname must be a non-empty bare lowercase hostname");
@@ -1343,10 +1368,7 @@ export function validateExt01Bundle(bundle, opts = {}) {
         "provider_identity.endpoint_hostname must be a bare lowercase hostname with no URL scheme, port, path, query, or credentials",
       );
     } else if (!hostnamePolicy) {
-      fail(
-        "provider_hostname_approval_missing",
-        "No source-backed owner approval exists for the Helius endpoint hostname; explicit owner confirmation of the exact hostname is required",
-      );
+      fail("provider_hostname_approval_missing", "No source-backed owner approval exists for the Helius endpoint hostname");
     } else {
       if (typeof pid.hostname_approval_ref !== "string" || pid.hostname_approval_ref.trim() === "") {
         fail("missing_provider_hostname_approval_ref", "provider_identity.hostname_approval_ref is required");
@@ -1370,44 +1392,34 @@ export function validateExt01Bundle(bundle, opts = {}) {
     }
   }
 
-  // 2. Complete Approved Request Configuration Gate (fail closed on missing/mismatched fields)
-  let paginationLimitsApprovalStatus = limitsPolicy ? "UNVERIFIED_OR_MISMATCHED" : "UNAPPROVED_PROPOSED_PENDING_OWNER_AMENDMENT";
+  // 2. Approved Option B2 Technical-Scope Configuration Gate
+  let technicalScopeApprovalStatus = scopePolicy ? "UNVERIFIED_OR_MISMATCHED" : "UNAPPROVED_PENDING_OWNER_AMENDMENT";
   const cfg = bundle.config;
   if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) {
     fail("missing_config", "Complete bundle.config object is required");
   } else {
     rejectUnknownKeys(cfg, ALLOWED_CONFIG_KEYS, "unapproved_config_field", "bundle.config", fail);
-    if (cfg.data_size_filter !== undefined && cfg.data_size_filter !== null) {
-      fail("prohibited_data_size_filter", `config.data_size_filter must be null or omitted, got ${String(cfg.data_size_filter)}`);
-    }
     if (cfg.cluster !== EXT01_CONSTANTS.NETWORK) {
       fail("invalid_cluster", `Expected cluster ${EXT01_CONSTANTS.NETWORK}, got ${String(cfg.cluster)}`);
     }
     if (cfg.expected_genesis_hash !== undefined && cfg.expected_genesis_hash !== EXT01_CONSTANTS.MAINNET_GENESIS_HASH) {
-      fail(
-        "cluster_mismatch",
-        `config.expected_genesis_hash (${String(cfg.expected_genesis_hash)}) !== ${EXT01_CONSTANTS.MAINNET_GENESIS_HASH}`,
-      );
+      fail("cluster_mismatch", `config.expected_genesis_hash (${String(cfg.expected_genesis_hash)}) !== ${EXT01_CONSTANTS.MAINNET_GENESIS_HASH}`);
     }
-    if (typeof cfg.provider !== "string" || cfg.provider.trim() === "") {
-      fail("missing_provider", "config.provider is required");
-    } else if (cfg.provider !== EXT01_CONSTANTS.PROVIDER) {
-      fail("invalid_provider", `Expected provider ${EXT01_CONSTANTS.PROVIDER}, got ${cfg.provider}`);
+    if (cfg.provider !== EXT01_CONSTANTS.PROVIDER) {
+      fail("invalid_provider", `Expected provider ${EXT01_CONSTANTS.PROVIDER}, got ${String(cfg.provider)}`);
     }
     if (typeof cfg.endpoint_secret_ref !== "string" || cfg.endpoint_secret_ref.trim() === "") {
       fail("missing_endpoint_secret_ref", `config.endpoint_secret_ref must be ${EXT01_CONSTANTS.ENDPOINT_SECRET_REF}`);
     } else if (SECRET_OR_URL_RE.test(cfg.endpoint_secret_ref)) {
       fail("unsafe_endpoint_value", "config.endpoint_secret_ref must be the secret reference name only, never a URL or credential");
     } else if (cfg.endpoint_secret_ref !== EXT01_CONSTANTS.ENDPOINT_SECRET_REF) {
-      fail(
-        "invalid_endpoint_secret_ref",
-        `Expected endpoint_secret_ref ${EXT01_CONSTANTS.ENDPOINT_SECRET_REF}, got ${cfg.endpoint_secret_ref}`,
-      );
+      fail("invalid_endpoint_secret_ref", `Expected endpoint_secret_ref ${EXT01_CONSTANTS.ENDPOINT_SECRET_REF}, got ${cfg.endpoint_secret_ref}`);
     }
-    if (typeof cfg.method !== "string" || cfg.method.trim() === "") {
-      fail("missing_method", "config.method is required");
-    } else if (cfg.method !== EXT01_CONSTANTS.METHOD) {
-      fail("invalid_method", `Expected method ${EXT01_CONSTANTS.METHOD}, got ${cfg.method}`);
+    if (cfg.discovery_method !== EXT01_CONSTANTS.DISCOVERY_METHOD) {
+      fail("invalid_discovery_method", `Expected discovery_method ${EXT01_CONSTANTS.DISCOVERY_METHOD}, got ${String(cfg.discovery_method)}`);
+    }
+    if (cfg.verification_method !== EXT01_CONSTANTS.VERIFICATION_METHOD) {
+      fail("invalid_verification_method", `Expected verification_method ${EXT01_CONSTANTS.VERIFICATION_METHOD}, got ${String(cfg.verification_method)}`);
     }
     if (cfg.commitment !== EXT01_CONSTANTS.COMMITMENT) {
       fail("invalid_commitment", `Expected commitment ${EXT01_CONSTANTS.COMMITMENT}, got ${String(cfg.commitment)}`);
@@ -1424,69 +1436,47 @@ export function validateExt01Bundle(bundle, opts = {}) {
     if (cfg.pool_address !== undefined && cfg.pool_address !== EXT01_CONSTANTS.POOL_ADDRESS) {
       fail("invalid_pool_address", `Expected pool ${EXT01_CONSTANTS.POOL_ADDRESS}, got ${String(cfg.pool_address)}`);
     }
-    if (cfg.with_context !== true) {
-      fail("invalid_with_context", `Expected config.with_context === true, got ${String(cfg.with_context)}`);
+    if (cfg.show_zero_balance !== true) {
+      fail("invalid_show_zero_balance", `Expected config.show_zero_balance === true, got ${String(cfg.show_zero_balance)}`);
     }
 
-    // Filters: require exact LP mint memcmp at offset 0 and prohibit any dataSize filter
-    if (!Array.isArray(cfg.filters) || cfg.filters.length === 0) {
-      fail("invalid_mint_filter", "config.filters must contain the LP mint memcmp filter at offset 0");
+    if (!scopePolicy) {
+      fail("technical_scope_unapproved", "Option B2 technical scope lacks a canonical owner approval reference");
     } else {
-      const hasDataSize = cfg.filters.some((f) => f && typeof f === "object" && Object.prototype.hasOwnProperty.call(f, "dataSize"));
-      if (hasDataSize) {
-        fail("prohibited_data_size_filter", "Fixed dataSize filter is prohibited under EXT-01");
-      }
-      if (!isApprovedMintFilterList(cfg.filters)) {
-        fail("invalid_mint_filter", `config.filters must be exactly [{ memcmp: { offset: 0, bytes: "${EXT01_CONSTANTS.LP_MINT}" } }]`);
-      }
-    }
-
-    // Finding 3: Pagination limits governance approval gate + strict numeric validation
-    if (!limitsPolicy) {
-      fail(
-        "pagination_limits_unapproved",
-        `Numeric pagination limits (limit=${EXT01_CONSTANTS.APPROVED_LIMIT}, max_pages=${EXT01_CONSTANTS.APPROVED_MAX_PAGES}) lack a canonical owner approval reference amending ${EXT01_CONSTANTS.AUTH_ID}`,
-      );
-    } else {
-      if (typeof cfg.pagination_limits_approval_ref !== "string" || cfg.pagination_limits_approval_ref.trim() === "") {
-        fail("missing_pagination_limits_approval_ref", "config.pagination_limits_approval_ref is required");
-      } else if (cfg.pagination_limits_approval_ref !== limitsPolicy.approval_ref) {
+      if (typeof cfg.technical_scope_approval_ref !== "string" || cfg.technical_scope_approval_ref.trim() === "") {
+        fail("missing_technical_scope_approval_ref", "config.technical_scope_approval_ref is required");
+      } else if (cfg.technical_scope_approval_ref !== scopePolicy.approval_ref) {
         fail(
-          "invalid_pagination_limits_approval_ref",
-          `config.pagination_limits_approval_ref "${cfg.pagination_limits_approval_ref}" does not match approved reference "${limitsPolicy.approval_ref}"`,
+          "invalid_technical_scope_approval_ref",
+          `config.technical_scope_approval_ref "${cfg.technical_scope_approval_ref}" does not match approved reference "${scopePolicy.approval_ref}"`,
         );
       } else {
-        paginationLimitsApprovalStatus =
-          limitsPolicy === defaultLimitsPolicy
-            ? EXT01_CONSTANTS.PAGINATION_LIMITS_APPROVAL_STATUS
+        technicalScopeApprovalStatus =
+          scopePolicy === defaultScopePolicy
+            ? EXT01_CONSTANTS.TECHNICAL_SCOPE_APPROVAL_STATUS
             : "APPROVED_VIA_EXPLICIT_POLICY";
       }
     }
 
-    if (!Number.isInteger(cfg.limit) || cfg.limit < 1) {
-      fail("invalid_limit", `config.limit must be a positive integer equal to ${targetLimit}, got ${String(cfg.limit)}`);
-    } else if (cfg.limit > targetLimit) {
-      fail("limit_exceeds_cap", `config.limit ${cfg.limit} exceeds configured limit ${targetLimit}`);
-    } else if (cfg.limit !== targetLimit) {
-      fail("invalid_limit", `config.limit ${cfg.limit} does not match configured limit ${targetLimit}`);
+    if (!Number.isInteger(cfg.das_limit) || cfg.das_limit !== targetDasLimit) {
+      fail("invalid_das_limit", `config.das_limit must equal ${targetDasLimit}, got ${String(cfg.das_limit)}`);
     }
-
-    if (!Number.isInteger(cfg.max_pages) || cfg.max_pages < 1) {
-      fail("invalid_max_pages", `config.max_pages must be a positive integer equal to ${targetMaxPages}, got ${String(cfg.max_pages)}`);
-    } else if (cfg.max_pages > targetMaxPages) {
-      fail("max_pages_exceeds_cap", `config.max_pages ${cfg.max_pages} exceeds configured cap ${targetMaxPages}`);
-    } else if (cfg.max_pages !== targetMaxPages) {
-      fail("invalid_max_pages", `config.max_pages ${cfg.max_pages} does not match configured cap ${targetMaxPages}`);
+    if (!Number.isInteger(cfg.max_das_pages) || cfg.max_das_pages !== targetMaxDasPages) {
+      fail("invalid_max_das_pages", `config.max_das_pages must equal ${targetMaxDasPages}, got ${String(cfg.max_das_pages)}`);
+    }
+    if (!Number.isInteger(cfg.gma_batch_size) || cfg.gma_batch_size !== targetGmaBatchSize) {
+      fail("invalid_gma_batch_size", `config.gma_batch_size must equal ${targetGmaBatchSize}, got ${String(cfg.gma_batch_size)}`);
+    }
+    if (!Number.isInteger(cfg.max_gma_batches) || cfg.max_gma_batches !== targetMaxGmaBatches) {
+      fail("invalid_max_gma_batches", `config.max_gma_batches must equal ${targetMaxGmaBatches}, got ${String(cfg.max_gma_batches)}`);
     }
   }
 
   // 3. Initial Supply & Standardized Anchor-Slot Provenance
-  // Anchor slot MUST be derived strictly from initial finalized getTokenSupply result.context.slot.
   let initTs = { ok: false, reqMs: null, respMs: null };
   if (bundle.initial_supply && typeof bundle.initial_supply === "object") {
     validateSupplyRequestEvidence(bundle.initial_supply.request, "initial_supply", undefined, fail);
     initTs = validateOperationTimestamps(bundle.initial_supply, "initial_supply", fail);
-    // Finding 2: Enforce genesis operation precedes initial supply anchoring
     if (genesisCheck.respMs !== null && initTs.reqMs !== null && initTs.reqMs < genesisCheck.respMs) {
       fail(
         "non_monotonic_timestamp",
@@ -1502,22 +1492,16 @@ export function validateExt01Bundle(bundle, opts = {}) {
 
   if (anchorSlot === null) {
     fail("missing_anchor_slot", "Valid integer anchor slot from initial finalized getTokenSupply result.context.slot is required");
-  } else {
-    if (bundle.anchor_slot !== undefined && bundle.anchor_slot !== anchorSlot) {
-      fail(
-        "anchor_slot_mismatch",
-        `bundle.anchor_slot (${String(bundle.anchor_slot)}) does not match initial finalized getTokenSupply result.context.slot (${anchorSlot})`,
-      );
-    }
+  } else if (bundle.anchor_slot !== undefined && bundle.anchor_slot !== anchorSlot) {
+    fail(
+      "anchor_slot_mismatch",
+      `bundle.anchor_slot (${String(bundle.anchor_slot)}) does not match initial finalized getTokenSupply result.context.slot (${anchorSlot})`,
+    );
   }
 
-  // Validate explicit anchor_provenance record (method, commitment, lp_mint, response_context_slot, timestamp_utc)
   const prov = bundle.anchor_provenance;
   if (!prov || typeof prov !== "object" || Array.isArray(prov)) {
-    fail(
-      "missing_anchor_provenance",
-      "bundle.anchor_provenance is required (method, commitment, lp_mint, response_context_slot, timestamp_utc)",
-    );
+    fail("missing_anchor_provenance", "bundle.anchor_provenance is required (method, commitment, lp_mint, response_context_slot, timestamp_utc)");
   } else {
     rejectUnknownKeys(prov, ALLOWED_ANCHOR_PROVENANCE_KEYS, "unapproved_anchor_provenance_field", "bundle.anchor_provenance", fail);
     if (prov.method !== EXT01_CONSTANTS.SUPPLY_METHOD) {
@@ -1544,66 +1528,52 @@ export function validateExt01Bundle(bundle, opts = {}) {
         `anchor_provenance.timestamp_utc (${prov.timestamp_utc}) is outside approved window [${EXT01_CONSTANTS.WINDOW_START_UTC}, ${EXT01_CONSTANTS.WINDOW_END_UTC})`,
       );
     } else if (initTs.reqMs !== null && initTs.respMs !== null && (anchorTsMs < initTs.reqMs || anchorTsMs > initTs.respMs)) {
-      fail(
-        "invalid_anchor_provenance",
-        `anchor_provenance.timestamp_utc (${prov.timestamp_utc}) must fall within initial_supply request/response interval`,
-      );
+      fail("invalid_anchor_provenance", `anchor_provenance.timestamp_utc (${prov.timestamp_utc}) must fall within initial_supply request/response interval`);
     }
   }
 
-  // Validate config.min_context_slot matches the derived anchor_slot
   if (cfg && typeof cfg === "object" && !Array.isArray(cfg)) {
     if (!Number.isSafeInteger(cfg.min_context_slot) || cfg.min_context_slot < 0) {
       fail("missing_or_invalid_min_context_slot", `config.min_context_slot must be a non-negative integer, got ${String(cfg.min_context_slot)}`);
     } else if (anchorSlot !== null && cfg.min_context_slot !== anchorSlot) {
-      fail(
-        "min_context_slot_mismatch",
-        `config.min_context_slot (${cfg.min_context_slot}) must equal anchor_slot (${anchorSlot})`,
-      );
+      fail("min_context_slot_mismatch", `config.min_context_slot (${cfg.min_context_slot}) must equal anchor_slot (${anchorSlot})`);
     }
   }
 
-  // 4. Sequential Paginated Enumeration
-  const effectiveMaxPages = targetMaxPages;
-  const pages = bundle.pages;
-  if (!Array.isArray(pages) || pages.length === 0) {
-    fail("missing_pages", "pages array must be non-empty");
+  // 4. Step 3 — Helius DAS getTokenAccounts Mint-Indexed Pubkey Discovery
+  const dasPages = bundle.das_pages;
+  if (!Array.isArray(dasPages) || dasPages.length === 0) {
+    fail("missing_das_pages", "das_pages array must be non-empty");
   }
 
-  const seenCursors = new Set();
-  const seenPubkeys = new Set();
-  const duplicatePubkeys = [];
-  let initializedCount = 0;
-  let initializedSum = 0n;
-  let frozenCount = 0;
-  let frozenSum = 0n;
-  let totalEnumeratedSum = 0n;
-  let paginationCompletedCleanly = false;
-  let minObservedSlot = null;
-  let maxObservedSlot = null;
-  let lastCursor = null;
+  const seenDasCursors = new Set();
+  const discoveredPubkeysSet = new Set();
+  const dasDiagnosticAmounts = new Map();
+  let dasPaginationCompletedCleanly = false;
+  let minDasIndexedSlot = null;
+  let maxDasIndexedSlot = null;
+  let lastDasCursor = null;
   let prevStepEndMs = initTs.respMs;
 
-  if (Array.isArray(pages)) {
-    for (let i = 0; i < pages.length; i++) {
+  if (Array.isArray(dasPages)) {
+    for (let i = 0; i < dasPages.length; i++) {
       const pageNum = i + 1;
-      if (pageNum > effectiveMaxPages) {
-        fail("page_cap_exceeded", `Exceeded max_pages=${effectiveMaxPages}`);
+      if (pageNum > targetMaxDasPages) {
+        fail("das_page_cap_exceeded", `Exceeded max_das_pages=${targetMaxDasPages}`);
         break;
       }
-      const p = pages[i];
+      const p = dasPages[i];
       if (!p || typeof p !== "object") {
-        fail("malformed_provider_response", `Page ${pageNum} is not an object`);
+        fail("malformed_das_response", `DAS page ${pageNum} is not an object`);
         break;
       }
 
-      // Mandatory per-page request evidence, window timestamps, and sequential cursor-chain validation
-      validatePageRequestEvidence(p.request, pageNum, anchorSlot, lastCursor, targetLimit, fail);
-      const pageTs = validateOperationTimestamps(p, `pages[${i}]`, fail);
+      validateDasPageRequestEvidence(p.request, pageNum, lastDasCursor, targetDasLimit, fail);
+      const pageTs = validateOperationTimestamps(p, `das_pages[${i}]`, fail);
       if (prevStepEndMs !== null && pageTs.reqMs !== null && pageTs.reqMs < prevStepEndMs) {
         fail(
           "non_monotonic_timestamp",
-          `Page ${pageNum} request_timestamp_utc (${p.request_timestamp_utc}) precedes previous operation response_timestamp_utc`,
+          `DAS page ${pageNum} request_timestamp_utc (${p.request_timestamp_utc}) precedes previous operation response_timestamp_utc`,
         );
       }
       if (pageTs.respMs !== null) {
@@ -1611,85 +1581,243 @@ export function validateExt01Bundle(bundle, opts = {}) {
       }
 
       if (p.timeout === true) {
-        fail("rpc_timeout", `Page ${pageNum} timed out`);
+        fail("das_timeout", `DAS page ${pageNum} timed out`);
         break;
       }
       if (typeof p.httpStatus !== "number" || !Number.isInteger(p.httpStatus)) {
-        fail("missing_or_invalid_http_status", `Page ${pageNum} must have explicit numeric httpStatus === 200, got ${String(p.httpStatus)}`);
+        fail("missing_or_invalid_http_status", `DAS page ${pageNum} must have explicit numeric httpStatus === 200, got ${String(p.httpStatus)}`);
         break;
       }
       if (p.httpStatus !== 200) {
-        fail("rpc_http_error", `Page ${pageNum} returned HTTP ${p.httpStatus}`);
+        fail("das_http_error", `DAS page ${pageNum} returned HTTP ${p.httpStatus}`);
         break;
       }
       if (p.error !== undefined && p.error !== null) {
-        fail("rpc_error", `Page ${pageNum} returned RPC error`);
+        fail("das_rpc_error", `DAS page ${pageNum} returned RPC error`);
         break;
       }
 
       const res = p.result;
-      if (!res || typeof res !== "object" || !res.context || typeof res.context !== "object" || !res.value || typeof res.value !== "object") {
-        fail("malformed_provider_response", `Page ${pageNum} missing result.context or result.value`);
+      if (!res || typeof res !== "object") {
+        fail("malformed_das_response", `DAS page ${pageNum} missing result object`);
+        break;
+      }
+      const indexedSlot = res.last_indexed_slot;
+      if (!Number.isSafeInteger(indexedSlot) || indexedSlot < 0) {
+        fail("malformed_das_response", `DAS page ${pageNum} missing or invalid result.last_indexed_slot`);
+        break;
+      }
+      if (anchorSlot !== null && indexedSlot < anchorSlot) {
+        fail("das_watermark_below_anchor", `DAS page ${pageNum} last_indexed_slot (${indexedSlot}) < anchor_slot (${anchorSlot})`);
+      }
+      minDasIndexedSlot = minDasIndexedSlot === null ? indexedSlot : Math.min(minDasIndexedSlot, indexedSlot);
+      maxDasIndexedSlot = maxDasIndexedSlot === null ? indexedSlot : Math.max(maxDasIndexedSlot, indexedSlot);
+
+      const tokenAccounts = res.token_accounts;
+      if (!Array.isArray(tokenAccounts)) {
+        fail("malformed_das_response", `DAS page ${pageNum} result.token_accounts is not an array`);
+        break;
+      }
+
+      const rawCursor = res.cursor;
+      let nextCursor = null;
+      if (rawCursor === undefined || rawCursor === null || rawCursor === "") {
+        nextCursor = null;
+      } else if (typeof rawCursor === "string" && rawCursor.trim() !== "") {
+        nextCursor = rawCursor;
+      } else {
+        fail("malformed_das_cursor", `DAS page ${pageNum} malformed cursor`);
+        break;
+      }
+
+      if (tokenAccounts.length === 0 && nextCursor !== null) {
+        fail("das_empty_page_with_cursor", `DAS page ${pageNum} returned 0 token_accounts with non-null cursor`);
+        break;
+      }
+
+      if (nextCursor !== null) {
+        if (nextCursor === lastDasCursor) {
+          fail("das_repeated_cursor", `DAS page ${pageNum} repeated cursor ${nextCursor}`);
+          break;
+        }
+        if (seenDasCursors.has(nextCursor)) {
+          fail("das_cyclic_cursor", `DAS page ${pageNum} cyclic cursor ${nextCursor}`);
+          break;
+        }
+        seenDasCursors.add(nextCursor);
+      }
+      lastDasCursor = nextCursor;
+
+      for (const ta of tokenAccounts) {
+        if (!ta || typeof ta !== "object") {
+          fail("invalid_das_account_record", `DAS page ${pageNum}: malformed token_account entry`);
+          continue;
+        }
+        if (!isValidPubkey(ta.address)) {
+          fail("invalid_das_account_record", `DAS page ${pageNum}: invalid token account address ${String(ta.address)}`);
+          continue;
+        }
+        if (ta.mint !== EXT01_CONSTANTS.LP_MINT) {
+          fail("das_wrong_lp_mint", `DAS page ${pageNum}: token account ${ta.address} has mint ${String(ta.mint)} !== ${EXT01_CONSTANTS.LP_MINT}`);
+          continue;
+        }
+        if (!isValidPubkey(ta.owner)) {
+          fail("invalid_das_account_record", `DAS page ${pageNum}: invalid owner ${String(ta.owner)} for ${ta.address}`);
+          continue;
+        }
+        if (discoveredPubkeysSet.has(ta.address)) {
+          fail("duplicate_das_account_address", `DAS page ${pageNum}: duplicate pubkey ${ta.address}`);
+          continue;
+        }
+        discoveredPubkeysSet.add(ta.address);
+        const diagAmt = parseRawU64(ta.amount);
+        if (diagAmt !== null) {
+          dasDiagnosticAmounts.set(ta.address, diagAmt);
+        }
+      }
+
+      if (nextCursor === null) {
+        dasPaginationCompletedCleanly = true;
+        if (i < dasPages.length - 1) {
+          fail("das_trailing_pages_after_end", `Found ${dasPages.length - 1 - i} extra DAS page(s) after pagination end`);
+        }
+        break;
+      } else if (pageNum === targetMaxDasPages) {
+        fail("das_page_cap_exhausted", `Reached max_das_pages=${targetMaxDasPages} with non-null cursor`);
+        break;
+      } else if (i === dasPages.length - 1) {
+        fail("das_incomplete_pagination", `DAS pagination ended at page ${pageNum} with non-null cursor`);
+        break;
+      }
+    }
+  }
+
+  // Deterministic codepoint-sorted pubkey list for Step 4
+  const expectedSortedPubkeys = [...discoveredPubkeysSet].sort(codepointCompare);
+
+  // 5. Step 4 — Authoritative Finalized Core RPC getMultipleAccounts Verification
+  const gmaBatches = bundle.gma_batches;
+  const expectedBatchCount =
+    expectedSortedPubkeys.length === 0 ? 0 : Math.ceil(expectedSortedPubkeys.length / targetGmaBatchSize);
+
+  const seenVerifiedPubkeys = new Set();
+  const duplicateVerifiedPubkeys = [];
+  let initializedCount = 0;
+  let initializedSum = 0n;
+  let frozenCount = 0;
+  let frozenSum = 0n;
+  let totalEnumeratedSum = 0n;
+  let minGmaSlot = null;
+  let maxGmaSlot = null;
+  let dasGmaBalanceDeltaCount = 0;
+  let gmaVerificationCompletedCleanly = false;
+
+  if (!Array.isArray(gmaBatches)) {
+    fail("missing_gma_batches", "gma_batches must be an array");
+  } else if (expectedBatchCount > targetMaxGmaBatches) {
+    fail("gma_batch_cap_exceeded", `Required GMA batch count (${expectedBatchCount}) exceeds max_gma_batches=${targetMaxGmaBatches}`);
+  } else if (gmaBatches.length !== expectedBatchCount) {
+    fail(
+      "gma_batch_count_mismatch",
+      `gma_batches length (${gmaBatches.length}) must equal expected batch count (${expectedBatchCount}) for ${expectedSortedPubkeys.length} discovered pubkeys`,
+    );
+  } else if (expectedBatchCount === 0) {
+    gmaVerificationCompletedCleanly = true;
+  } else {
+    let allBatchesProcessed = true;
+    for (let i = 0; i < gmaBatches.length; i++) {
+      const batchNum = i + 1;
+      if (batchNum > targetMaxGmaBatches) {
+        fail("gma_batch_cap_exceeded", `Exceeded max_gma_batches=${targetMaxGmaBatches}`);
+        allBatchesProcessed = false;
+        break;
+      }
+      const b = gmaBatches[i];
+      if (!b || typeof b !== "object") {
+        fail("malformed_gma_response", `GMA batch ${batchNum} is not an object`);
+        allBatchesProcessed = false;
+        break;
+      }
+
+      const expectedSlice = expectedSortedPubkeys.slice(i * targetGmaBatchSize, (i + 1) * targetGmaBatchSize);
+      validateGmaBatchRequestEvidence(b.request, batchNum, anchorSlot, expectedSlice, targetGmaBatchSize, fail);
+      const batchTs = validateOperationTimestamps(b, `gma_batches[${i}]`, fail);
+      if (prevStepEndMs !== null && batchTs.reqMs !== null && batchTs.reqMs < prevStepEndMs) {
+        fail(
+          "non_monotonic_timestamp",
+          `GMA batch ${batchNum} request_timestamp_utc (${b.request_timestamp_utc}) precedes previous operation response_timestamp_utc`,
+        );
+      }
+      if (batchTs.respMs !== null) {
+        prevStepEndMs = batchTs.respMs;
+      }
+
+      if (b.timeout === true) {
+        fail("gma_timeout", `GMA batch ${batchNum} timed out`);
+        allBatchesProcessed = false;
+        break;
+      }
+      if (typeof b.httpStatus !== "number" || !Number.isInteger(b.httpStatus)) {
+        fail("missing_or_invalid_http_status", `GMA batch ${batchNum} must have explicit numeric httpStatus === 200, got ${String(b.httpStatus)}`);
+        allBatchesProcessed = false;
+        break;
+      }
+      if (b.httpStatus !== 200) {
+        fail("gma_http_error", `GMA batch ${batchNum} returned HTTP ${b.httpStatus}`);
+        allBatchesProcessed = false;
+        break;
+      }
+      if (b.error !== undefined && b.error !== null) {
+        fail("gma_rpc_error", `GMA batch ${batchNum} returned RPC error`);
+        allBatchesProcessed = false;
+        break;
+      }
+
+      const res = b.result;
+      if (!res || typeof res !== "object" || !res.context || typeof res.context !== "object" || !Array.isArray(res.value)) {
+        fail("malformed_gma_response", `GMA batch ${batchNum} missing result.context or result.value array`);
+        allBatchesProcessed = false;
         break;
       }
       const ctxSlot = res.context.slot;
       if (!Number.isSafeInteger(ctxSlot) || ctxSlot < 0) {
-        fail("malformed_provider_response", `Page ${pageNum} invalid result.context.slot`);
+        fail("malformed_gma_response", `GMA batch ${batchNum} invalid result.context.slot`);
+        allBatchesProcessed = false;
         break;
       }
       if (anchorSlot !== null && ctxSlot < anchorSlot) {
-        fail("slot_below_anchor", `Page ${pageNum} context slot ${ctxSlot} < anchor_slot ${anchorSlot}`);
+        fail("gma_slot_below_anchor", `GMA batch ${batchNum} context slot ${ctxSlot} < anchor_slot ${anchorSlot}`);
       }
-      minObservedSlot = minObservedSlot === null ? ctxSlot : Math.min(minObservedSlot, ctxSlot);
-      maxObservedSlot = maxObservedSlot === null ? ctxSlot : Math.max(maxObservedSlot, ctxSlot);
+      minGmaSlot = minGmaSlot === null ? ctxSlot : Math.min(minGmaSlot, ctxSlot);
+      maxGmaSlot = maxGmaSlot === null ? ctxSlot : Math.max(maxGmaSlot, ctxSlot);
 
-      const accounts = res.value.accounts;
-      if (!Array.isArray(accounts)) {
-        fail("malformed_provider_response", `Page ${pageNum} result.value.accounts is not an array`);
-        break;
-      }
-      if (!Object.prototype.hasOwnProperty.call(res.value, "paginationKey")) {
-        fail("malformed_cursor", `Page ${pageNum} missing paginationKey property`);
-        break;
-      }
-      const nextCursor = res.value.paginationKey;
-      if (nextCursor !== null && (typeof nextCursor !== "string" || nextCursor.trim() === "")) {
-        fail("malformed_cursor", `Page ${pageNum} malformed paginationKey`);
+      if (res.value.length !== expectedSlice.length) {
+        fail(
+          "gma_value_length_mismatch",
+          `GMA batch ${batchNum} result.value length (${res.value.length}) !== requested pubkeys length (${expectedSlice.length})`,
+        );
+        allBatchesProcessed = false;
         break;
       }
 
-      if (accounts.length === 0 && nextCursor !== null) {
-        fail("empty_page_with_non_null_cursor", `Page ${pageNum} returned 0 accounts with non-null cursor`);
-        break;
-      }
-
-      // Check repeated / cyclic cursor
-      if (nextCursor !== null) {
-        if (nextCursor === lastCursor) {
-          fail("repeated_cursor", `Page ${pageNum} repeated cursor ${nextCursor}`);
-          break;
+      for (let j = 0; j < expectedSlice.length; j++) {
+        const pubkey = expectedSlice[j];
+        const acct = res.value[j];
+        if (acct === null || acct === undefined) {
+          fail("gma_null_account", `GMA batch ${batchNum}: account ${pubkey} returned null (closed or missing at finalized read)`);
+          continue;
         }
-        if (seenCursors.has(nextCursor)) {
-          fail("cyclic_cursor", `Page ${pageNum} cyclic cursor ${nextCursor}`);
-          break;
-        }
-        seenCursors.add(nextCursor);
-      }
-      lastCursor = nextCursor;
-
-      // Validate accounts on this page
-      for (const acct of accounts) {
-        const v = validateTokenAccountRecord(acct);
+        const v = validateTokenAccountRecord({ pubkey, account: acct });
         if (!v.ok) {
-          fail("invalid_account_record", `Page ${pageNum}: ${v.reason} (${v.pubkey ?? "unknown"})`);
+          fail("invalid_account_record", `GMA batch ${batchNum}: ${v.reason} (${pubkey})`);
           continue;
         }
-        if (seenPubkeys.has(v.pubkey)) {
-          duplicatePubkeys.push(v.pubkey);
-          fail("duplicate_account_address", `Page ${pageNum}: duplicate pubkey ${v.pubkey}`);
+        if (seenVerifiedPubkeys.has(v.pubkey)) {
+          duplicateVerifiedPubkeys.push(v.pubkey);
+          fail("duplicate_account_address", `GMA batch ${batchNum}: duplicate pubkey ${v.pubkey}`);
           continue;
         }
-        seenPubkeys.add(v.pubkey);
+        seenVerifiedPubkeys.add(v.pubkey);
         totalEnumeratedSum += v.amount;
         if (v.state === "initialized") {
           initializedCount++;
@@ -1698,25 +1826,19 @@ export function validateExt01Bundle(bundle, opts = {}) {
           frozenCount++;
           frozenSum += v.amount;
         }
-      }
-
-      if (nextCursor === null) {
-        paginationCompletedCleanly = true;
-        if (i < pages.length - 1) {
-          fail("trailing_pages_after_null_cursor", `Found ${pages.length - 1 - i} extra page(s) after null cursor`);
+        // Diagnostic-only comparison against DAS discovery amount (does not fail-closed)
+        const dasAmt = dasDiagnosticAmounts.get(v.pubkey);
+        if (dasAmt !== undefined && dasAmt !== v.amount) {
+          dasGmaBalanceDeltaCount++;
         }
-        break;
-      } else if (pageNum === effectiveMaxPages) {
-        fail("page_cap_exhausted", `Reached max_pages=${effectiveMaxPages} with non-null paginationKey`);
-        break;
-      } else if (i === pages.length - 1) {
-        fail("incomplete_pagination", `Pagination ended at page ${pageNum} with non-null paginationKey`);
-        break;
       }
+    }
+    if (allBatchesProcessed && seenVerifiedPubkeys.size === expectedSortedPubkeys.length) {
+      gmaVerificationCompletedCleanly = true;
     }
   }
 
-  // 5. Final Supply Read
+  // 6. Step 5 — Final Supply Read
   if (bundle.final_supply && typeof bundle.final_supply === "object") {
     validateSupplyRequestEvidence(bundle.final_supply.request, "final_supply", anchorSlot, fail);
     const finalTs = validateOperationTimestamps(bundle.final_supply, "final_supply", fail);
@@ -1730,9 +1852,11 @@ export function validateExt01Bundle(bundle, opts = {}) {
   const finalSupply = validateSupplyResponse(bundle.final_supply, "final_supply", anchorSlot);
   if (!finalSupply.ok) {
     fail("final_supply_failed", finalSupply.reason);
+  } else if (maxGmaSlot !== null && finalSupply.slot < maxGmaSlot) {
+    fail("final_supply_slot_below_gma", `final_supply slot (${finalSupply.slot}) < max_gma_slot (${maxGmaSlot})`);
   }
 
-  // 6. Supply Reconciliation (BigInt exact + decimals reconciliation)
+  // 7. Supply Reconciliation (BigInt exact + decimals reconciliation)
   let initialSupplyMatch = false;
   let finalSupplyMatch = false;
   let supplyDriftDetected = false;
@@ -1761,8 +1885,7 @@ export function validateExt01Bundle(bundle, opts = {}) {
     }
   }
 
-  // 7. Evidence File Integrity & Payload Binding (--evidence-dir)
-  // Finding 1 & Finding 6: Never overstate integrity as provider/source or request authenticity.
+  // 8. Evidence File Integrity & Payload Binding (--evidence-dir)
   let evidenceBindingStatus = "UNBOUND_STRUCTURAL_ONLY";
   let evidenceFileIntegrityVerified = false;
   let verifiedEvidenceFileCount = 0;
@@ -1794,7 +1917,7 @@ export function validateExt01Bundle(bundle, opts = {}) {
     }
   }
 
-  const passed = failures.length === 0 && paginationCompletedCleanly;
+  const passed = failures.length === 0 && dasPaginationCompletedCleanly && gmaVerificationCompletedCleanly;
   // Strict EXT-01 ceiling: never "VERIFIED"
   const classification = passed ? "PARTIALLY VERIFIED" : "BLOCKED";
 
@@ -1815,21 +1938,32 @@ export function validateExt01Bundle(bundle, opts = {}) {
     evidence_guarantees: evidenceGuarantees,
     evidence_integrity_notice: evidenceIntegrityNotice,
     governance_approval_status: {
-      pagination_limits: paginationLimitsApprovalStatus,
+      technical_scope: technicalScopeApprovalStatus,
       provider_hostname: providerHostnameApprovalStatus,
     },
-    pagination_completed: paginationCompletedCleanly,
-    pages_processed: Array.isArray(pages) ? pages.length : 0,
-    limit: targetLimit,
-    max_pages: effectiveMaxPages,
+    das_discovery: {
+      pagination_completed: dasPaginationCompletedCleanly,
+      pages_processed: Array.isArray(dasPages) ? dasPages.length : 0,
+      discovered_pubkey_count: discoveredPubkeysSet.size,
+      das_limit: targetDasLimit,
+      max_das_pages: targetMaxDasPages,
+      last_indexed_slot_range: { min: minDasIndexedSlot, max: maxDasIndexedSlot },
+    },
+    gma_verification: {
+      verification_completed: gmaVerificationCompletedCleanly,
+      batches_processed: Array.isArray(gmaBatches) ? gmaBatches.length : 0,
+      gma_batch_size: targetGmaBatchSize,
+      max_gma_batches: targetMaxGmaBatches,
+      observed_slot_range: { min: minGmaSlot, max: maxGmaSlot },
+      das_vs_gma_balance_delta_count_diagnostic: dasGmaBalanceDeltaCount,
+    },
     anchor_slot: anchorSlot,
-    observed_slot_range: { min: minObservedSlot, max: maxObservedSlot },
     initial_supply_raw: initSupply.ok ? initSupply.amount.toString() : null,
     initial_supply_decimals: initSupply.ok ? initSupply.decimals : null,
     final_supply_raw: finalSupply.ok ? finalSupply.amount.toString() : null,
     final_supply_decimals: finalSupply.ok ? finalSupply.decimals : null,
-    unique_account_count: seenPubkeys.size,
-    duplicate_count: duplicatePubkeys.length,
+    unique_account_count: seenVerifiedPubkeys.size,
+    duplicate_count: duplicateVerifiedPubkeys.length,
     enumerated_sum_raw: totalEnumeratedSum.toString(),
     breakdown: {
       initialized_count: initializedCount,
@@ -1844,7 +1978,7 @@ export function validateExt01Bundle(bundle, opts = {}) {
       decimals_match: decimalsMatch,
     },
     non_atomic_notice:
-      "Multi-page getProgramAccountsV2 enumeration is not an atomic snapshot; matching pre/post supply does not rule out transfers during pagination.",
+      "Hybrid DAS getTokenAccounts discovery + batched finalized getMultipleAccounts verification is not an atomic single-slot snapshot; matching pre/post finalized supply does not rule out transfers between batches.",
     failures,
   };
 }
@@ -1855,7 +1989,7 @@ function printUsage(stream = process.stdout) {
       "Usage: node scripts/d1/ext01_offline_validator.mjs --input <bundle.json> [--evidence-dir <dir>]",
       "       node scripts/d1/ext01_offline_validator.mjs --help",
       "",
-      "Strictly offline validator for D-1-FISHIN-RO-001-EXT-01 enumeration bundles.",
+      "Strictly offline validator for D-1-FISHIN-RO-001-EXT-01 Amendment 07 (Option B2) enumeration bundles.",
       "Without --evidence-dir, validates bundle structure and reconciliation only (UNBOUND_STRUCTURAL_ONLY).",
       "With --evidence-dir, verifies SHA256SUMS integrity for the exact --input bundle, raw response JSON,",
       "and optional sanitized request artifacts. Integrity checks do NOT establish provider or request authenticity.",
@@ -1865,7 +1999,6 @@ function printUsage(stream = process.stdout) {
   );
 }
 
-// CLI entrypoint (offline file inspection only)
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
 if (isMain) {
   if (process.argv.includes("--help") || process.argv.includes("-h")) {
