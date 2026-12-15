@@ -3,28 +3,28 @@
 **Authorization ID:** `D-1-FISHIN-RO-001-EXT-01` (Parent: `D-1-FISHIN-RO-001`)  
 **Designated Operator:** `sethoshi18` (sole authorized initiator)  
 **Environment:** `owner-controlled Termux workspace`  
-**Window (`D-1-FISHIN-RO-001-EXT-01-AMENDMENT-04` — OWNER-APPROVED 2026-12-15; `BLOCKED — START GATE MISSED`):** `2026-12-15 10:00–11:00 UTC` (`2026-12-15 18:00–19:00 PHT` / `6:00–7:00 PM PHT`, Tuesday) — inclusive start `2026-12-15T10:00:00Z`, exclusive hard expiration `2026-12-15T11:00:00Z` (replacing Amendment 03's `2026-12-15 06:00–07:00 UTC` / `14:00–15:00 PHT` window, disposition `BLOCKED — NOT EXECUTED`, and earlier superseded windows)
-**Window Disposition:** **`BLOCKED — START GATE MISSED (NOT EXECUTED)`** *(separately approved future execution window and validator alignment required)*
+**Approved Window (`D-1-FISHIN-RO-001-EXT-01-AMENDMENT-05` — `OWNER-APPROVED` 2026-12-15):** `2026-12-15 14:00–15:00 UTC` (`2026-12-15 22:00–23:00 PHT` / `10:00 PM–11:00 PM PHT`, Tuesday) — inclusive start `2026-12-15T14:00:00Z`, exclusive hard expiration `2026-12-15T15:00:00Z` (superseding Amendment 04's `2026-12-15 10:00–11:00 UTC` / `18:00–19:00 PHT` window, disposition `BLOCKED — START GATE MISSED (NOT EXECUTED)`, and earlier superseded windows)
+**Hard Expiration:** `2026-12-15T15:00:00Z` *(if any start gate is missed or this window expires without execution, a separately approved future window is required)*
 
 > **Preparation vs. Execution Boundary & Remaining Operational Gates:**  
-> This runbook is a **preparation artifact**; approval alone does not establish operational readiness or confirm execution. `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-04` received explicit owner approval from `sethoshi18` on December 15, 2026 in the project conversation, and validator PR #57 is merged at `017f013b89905af153ed9213234d6777f0c2d586`. However, because PR #60 remained open and pre-window local preflight was not completed prior to `2026-12-15T10:00:00Z` (`18:00 PHT`), the December 15 `18:00–19:00 PHT` (`10:00–11:00 UTC`) start gate was **missed** and EXT-01 remains **`BLOCKED — NOT EXECUTED`** for this window. Merging PR #60 after `18:00 PHT` does **not** retroactively authorize execution. Any future EXT-01 execution requires a separately approved future execution window, updated/merged/pinned validator alignment for that window, fresh Phase 1 local preflight prior to window start, and explicit start-of-window confirmation by `sethoshi18`.
+> This runbook is a **preparation artifact**; repository alignment and approval alone do not authorize an RPC call or establish that operational prerequisites or the start gate have passed. `D-1-FISHIN-RO-001-EXT-01-AMENDMENT-05` is **`OWNER-APPROVED`** by `sethoshi18` (December 15, 2026 project conversation), superseding Amendment 04 (`BLOCKED — START GATE MISSED (NOT EXECUTED)`). Only `sethoshi18` may initiate Mainnet RPC calls from the `owner-controlled Termux workspace`, and **only** after: (1) owner merge of the Amendment 05 PR to `main` before `2026-12-15T14:00:00Z`, (2) fresh Phase 1 local preflight on clean `main` verifying validator SHA-256 `d8ea0f82c13b3c19decd0b2dd93150a677cb4032ef3cba71165dd23861889276` and `106/106` tests, and (3) explicit start-of-window confirmation strictly inside `[2026-12-15T14:00:00Z, 2026-12-15T15:00:00Z)` (`10:00 PM–11:00 PM PHT`). Never execute before `14:00 UTC` or at/after `15:00 UTC`.
 > **Owner Amendment 01 (`D-1-FISHIN-RO-001-EXT-01-AMENDMENT-01`):**  
 > - **Owner-approved:** `limit = 1000`, `max_pages = 20`, Helius provider / existing `SNAPSHOTTER_RPC_URL` configuration with exact bare lowercase hostname `mainnet.helius-rpc.com`, and narrow owner waiver for existing PR #43 unsigned commits.  
 > - **Preserved ceilings:** Multi-page enumeration remains non-atomic (maximum classification `PARTIALLY VERIFIED`, never `VERIFIED`), and supplied-manifest SHA-256 checks do not establish cryptographic provider/source or remote RPC request authenticity.
-> **Mandatory Prerequisite — Supplemental Schema Probe (`D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02`, PR #55 / PR #59):** See `docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-supplemental-schema-probe-02-2026-12-15.md` and `docs/ops/d1-fishin-ro-001/EXT-01-supplemental-schema-probe-02-procedure-2026-12-15.md`. Documented Probe 02 outcome is **`SCHEMA_COMPATIBLE_OBSERVED`**, preserving all limitations: the sampled page returned zero accounts; account layout and 165-byte SPL Token account checks were not observed; pagination completeness and cursor stability were not tested; and full enumeration, supply reconciliation, and EXT-01 readiness were not established. EXT-01 execution during Amendment 04's `10:00–11:00 UTC` (`18:00–19:00 PHT`) window is **`BLOCKED — START GATE MISSED (NOT EXECUTED)`**; any future EXT-01 execution requires a separately approved future window, updated validator alignment, fresh local preflight, and explicit start-of-window confirmation.
+> **Mandatory Prerequisite — Supplemental Schema Probe (`D-1-FISHIN-RO-001-EXT-01-SCHEMA-PROBE-02`, PR #55 / PR #59):** See `docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-supplemental-schema-probe-02-2026-12-15.md` and `docs/ops/d1-fishin-ro-001/EXT-01-supplemental-schema-probe-02-procedure-2026-12-15.md`. Documented Probe 02 outcome is **`SCHEMA_COMPATIBLE_OBSERVED`**, preserving all limitations: the sampled page returned zero accounts; account layout and 165-byte SPL Token account checks were not observed; pagination completeness and cursor stability were not tested; and full enumeration, supply reconciliation, and EXT-01 readiness were not established. Probe 02 is complete and does not need to be repeated. EXT-01 execution during Amendment 05's `14:00–15:00 UTC` (`10:00 PM–11:00 PM PHT`) window remains strictly gated on PR merge to `main`, fresh Phase 1 local preflight prior to `14:00 UTC`, and explicit start-of-window confirmation.
 
 ---
 
 ## Phase 1 — Pre-Window Local Checks (Zero Network Calls)
 
-Complete before `2026-12-15T10:00:00Z` from the `GraveYield/grave-indexer` repository root:
+Complete before `2026-12-15T14:00:00Z` from the `GraveYield/grave-indexer` repository root:
 1. Verify and record `GraveYield/grave-indexer` revisions using the two-revision distinction:
-   - **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `53017799432fe742c1876e0abc2ac04878118768` (merged PR #49, enforcing superseded Amendment 03 `06:00–07:00 UTC` window).
-   - **Target validator implementation revision (`validator_implementation_commit_sha`):** `017f013b89905af153ed9213234d6777f0c2d586` (merged **PR #57**, enforcing `[2026-12-15T10:00:00Z, 2026-12-15T11:00:00Z)`; `scripts/d1/ext01_offline_validator.mjs` SHA-256 `3409d73fdd7ae8252fad83491e89f028c506256e648a1085c600b9841eeeb122`). Do **not** use `53017799432fe742c1876e0abc2ac04878118768` as `VALIDATOR_SHA` for the `10:00–11:00 UTC` run.
+   - **Previous validator implementation revision (`prior_validator_implementation_commit_sha`):** `017f013b89905af153ed9213234d6777f0c2d586` (merged PR #57, enforcing superseded Amendment 04 `10:00–11:00 UTC` window).
+   - **Target validator implementation revision (`validator_implementation_commit_sha`):** Merged Amendment 05 PR commit SHA on `main` (enforcing `[2026-12-15T14:00:00Z, 2026-12-15T15:00:00Z)`; pinned `scripts/d1/ext01_offline_validator.mjs` SHA-256 `d8ea0f82c13b3c19decd0b2dd93150a677cb4032ef3cba71165dd23861889276`). Do **not** use `017f013b89905af153ed9213234d6777f0c2d586` as `VALIDATOR_SHA` for the `14:00–15:00 UTC` run.
    - **Execution checkout revision (`execution_checkout_commit_sha`):** The actual `git rev-parse HEAD` at the time of the EXT-01 operation, recorded at runtime in `reports/manifest.json` alongside `git branch --show-current`.
-   - Verify before starting that the new merged Amendment 04 validator commit (`VALIDATOR_SHA`) is an ancestor of `HEAD` and that neither validator file has changed since that commit:
+   - Verify before starting that the merged Amendment 05 validator commit (`VALIDATOR_SHA`) is an ancestor of `HEAD`, neither validator file has changed since that commit, and `sha256sum` matches `d8ea0f82c13b3c19decd0b2dd93150a677cb4032ef3cba71165dd23861889276`:
      ```bash
-     VALIDATOR_SHA="017f013b89905af153ed9213234d6777f0c2d586"
+     VALIDATOR_SHA="<MERGED_AMENDMENT_05_PR_COMMIT_SHA>"
      git merge-base --is-ancestor "$VALIDATOR_SHA" HEAD
      git diff --quiet "$VALIDATOR_SHA" HEAD -- scripts/d1/ext01_offline_validator.mjs scripts/d1/ext01_offline_validator.test.mjs
      sha256sum scripts/d1/ext01_offline_validator.mjs
@@ -55,10 +55,10 @@ Complete before `2026-12-15T10:00:00Z` from the `GraveYield/grave-indexer` repos
 
 ## Phase 2 — Start-of-Window Authorization Confirmation & Structured Genesis Check
 
-At or after `2026-12-15T10:00:00Z` (and strictly before `2026-12-15T11:00:00Z`), only after Amendment 04 approval, merged/pinned validator alignment, Probe 02 offline review, and all Phase 1 preflight checks are verified complete, reconfirm owner authorization and window validity:
+At or after `2026-12-15T14:00:00Z` (and strictly before `2026-12-15T15:00:00Z`), only after Amendment 05 PR merge to `main` and all fresh Phase 1 preflight checks are verified complete, reconfirm owner authorization and window validity:
 1. Record `date -u +"%Y-%m-%dT%H:%M:%SZ"` as `utc_window_start_check`.
 2. Confirm `sethoshi18` explicitly authorizes starting the run inside the `owner-controlled Termux workspace`, and confirm canonical owner approval references exist for both numeric pagination limits and the exact Helius hostname.
-3. Call `getGenesisHash` on `SNAPSHOTTER_RPC_URL` and verify explicit numeric HTTP `200`, valid UTC `request_timestamp_utc` / `response_timestamp_utc` inside `[2026-12-15T10:00:00Z, 2026-12-15T11:00:00Z)` with `request <= response`, zero JSON-RPC `error`, and exact match to `5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d`.
+3. Call `getGenesisHash` on `SNAPSHOTTER_RPC_URL` and verify explicit numeric HTTP `200`, valid UTC `request_timestamp_utc` / `response_timestamp_utc` inside `[2026-12-15T14:00:00Z, 2026-12-15T15:00:00Z)` with `request <= response`, zero JSON-RPC `error`, and exact match to `5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d`.
 4. Save the redacted response to `raw/00_genesis_hash.json` (and sanitized request artifact to `raw/00_genesis_hash.request.json` when request capture is enabled), and record `genesis_hash` as a **structured operation object** (`request: { provider: "helius", method: "getGenesisHash" }`, `httpStatus: 200`, `request_timestamp_utc`, `response_timestamp_utc`, `result`) in `reports/bundle.json`. Plain-string `genesis_hash` is rejected fail-closed. *(Note: `getGenesisHash` verifies **cluster identity** only; **provider identity** is recorded separately via `provider_identity` and `config.endpoint_secret_ref: "SNAPSHOTTER_RPC_URL"`.)*
 
 ---
@@ -70,7 +70,7 @@ At or after `2026-12-15T10:00:00Z` (and strictly before `2026-12-15T11:00:00Z`),
    - `initial_supply_raw = result.value.amount`
    - `initial_supply_decimals = result.value.decimals` (integer `0..255`)
    - `anchor_slot = result.context.slot` — `initial_supply.result.context.slot` is the **sole authoritative source** of `anchor_slot`; no independently supplied slot override is permitted.
-   - `request_timestamp_utc` and `response_timestamp_utc` (real calendar UTC ISO-8601 inside `[2026-12-15T10:00:00Z, 2026-12-15T11:00:00Z)`, `genesis_hash.response_timestamp_utc <= request_timestamp_utc <= response_timestamp_utc`).
+   - `request_timestamp_utc` and `response_timestamp_utc` (real calendar UTC ISO-8601 inside `[2026-12-15T14:00:00Z, 2026-12-15T15:00:00Z)`, `genesis_hash.response_timestamp_utc <= request_timestamp_utc <= response_timestamp_utc`).
    - `anchor_provenance`:
      - `method`: `"getTokenSupply"`
      - `commitment`: `"finalized"`
@@ -98,7 +98,7 @@ Issue **one sequential request at a time** (never concurrent) with canonical par
 - `paginationKey`: omitted/`null` on Page 1; exact `result.value.paginationKey` from previous page thereafter (canonical key; do not use `pagination_key`).
 
 For each page `p` (`1 <= p <= max_pages`):
-1. Check UTC clock `< 2026-12-15T11:00:00Z`. If expired, stop and classify `BLOCKED`.
+1. Check UTC clock `< 2026-12-15T15:00:00Z`. If expired, stop and classify `BLOCKED`.
 2. Verify explicit numeric HTTP `200` and no JSON-RPC `error`.
 3. Verify `result.context.slot >= anchor_slot`.
 4. Verify `result.value.accounts` is an array and `result.value` has `paginationKey` (`string` or `null`).
@@ -127,7 +127,7 @@ Validate every returned account record:
 
 ## Phase 6 — Approved Post-Supply Read
 
-Immediately after `paginationKey === null` (and strictly before `2026-12-15T11:00:00Z`):
+Immediately after `paginationKey === null` (and strictly before `2026-12-15T15:00:00Z`):
 1. Call `getTokenSupply` for `CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB` with `commitment: "finalized"` and `minContextSlot: <anchor_slot>`.
 2. Verify explicit numeric HTTP `200`, zero JSON-RPC `error`, and record `final_supply_raw = result.value.amount`, `final_supply_decimals = result.value.decimals`, `final_slot = result.context.slot`, and monotonic UTC `request_timestamp_utc` / `response_timestamp_utc`.
 3. Verify `final_slot >= anchor_slot` and `final_supply_decimals === initial_supply_decimals`. Save redacted response to `raw/99_final_supply.json` (and sanitized request artifact to `raw/99_final_supply.request.json` when request capture is enabled) and preserve the canonical redacted `final_supply.request` metadata object (`provider: "helius"`, `method: "getTokenSupply"`, `lp_mint: "CcvFqe6zmj7FbESrLkcgFkqbhRyXLPpfzGVdyGp7SaVB"`, `commitment: "finalized"`, `minContextSlot: <anchor_slot>`) in `reports/bundle.json`.
@@ -152,14 +152,14 @@ Immediately after `paginationKey === null` (and strictly before `2026-12-15T11:0
 
 ## Phase 8 — Manifest Completion
 
-1. Populate `reports/manifest.json` from `docs/ops/d1-fishin-ro-001/EXT-01-evidence-manifest.template.json` (recording `prior_validator_implementation_commit_sha` = `53017799432fe742c1876e0abc2ac04878118768`, `validator_implementation_commit_sha` = `017f013b89905af153ed9213234d6777f0c2d586` (verified in Phase 1), runtime `execution_checkout_commit_sha`, `provider_identity`, `evidence_guarantees`, and leaving any uncollected fields explicitly marked `NOT COLLECTED`).
+1. Populate `reports/manifest.json` from `docs/ops/d1-fishin-ro-001/EXT-01-evidence-manifest.template.json` (recording `prior_validator_implementation_commit_sha` = `017f013b89905af153ed9213234d6777f0c2d586`, `validator_implementation_commit_sha` = merged Amendment 05 PR commit SHA verified in Phase 1, runtime `execution_checkout_commit_sha`, `provider_identity`, `evidence_guarantees`, and leaving any uncollected fields explicitly marked `NOT COLLECTED`).
 2. Re-run the safe redaction scanner (§1.5) and deterministic `SHA256SUMS` generator/verifier (§1.6) in `EXT-01-evidence-handling.md` after writing `reports/manifest.json`.
 
 ---
 
 ## Phase 9 — Final Result Classification
 
-- **`PARTIALLY VERIFIED`** (maximum ceiling): All checks passed (including recorded canonical owner approvals for pagination limits and Helius hostname), `paginationKey === null` within `max_pages`, complete structured genesis and canonical request/cursor/timestamp/provider-identity evidence verified, `sum == initial == final` with matching `decimals`, `evidence_file_integrity_verified === true`, all operations monotonic inside `[2026-12-15T10:00:00Z, 2026-12-15T11:00:00Z)`. Never classify as `VERIFIED` (multi-page enumeration is non-atomic, and supplied-manifest file integrity does not establish provider or request authenticity).
+- **`PARTIALLY VERIFIED`** (maximum ceiling): All checks passed (including recorded canonical owner approvals for pagination limits and Helius hostname), `paginationKey === null` within `max_pages`, complete structured genesis and canonical request/cursor/timestamp/provider-identity evidence verified, `sum == initial == final` with matching `decimals`, `evidence_file_integrity_verified === true`, all operations monotonic inside `[2026-12-15T14:00:00Z, 2026-12-15T15:00:00Z)`. Never classify as `VERIFIED` (multi-page enumeration is non-atomic, and supplied-manifest file integrity does not establish provider or request authenticity).
 - **`BLOCKED`**: Any stop condition triggered, missing owner approval, anomaly detected, page cap reached, missing/broken genesis, request, alias, encoding, executable flag, timestamp, cursor-chain, or evidence-integrity failure, mismatch, redaction violation, or window expired.
 
 ---
