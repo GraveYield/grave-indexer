@@ -1,6 +1,8 @@
 # D-1-FISHIN-RO-001-EXT-01 — Operator Execution Runbook
 
-**Status:** `DRAFT — Review Artifact Only` (not an execution authorization; does not amend `D-1-FISHIN-RO-001-EXT-01`)  
+> **HISTORICAL / NON-OPERATIVE DRAFT NOTICE:** This file is a superseded December 14, 2026 draft review artifact retained for historical reference only. It is **not** the canonical operator runbook and does **not** authorize execution. Use `docs/ops/d1-fishin-ro-001/EXT-01-operator-runbook.md` and `docs/ops/d1-fishin-ro-001/D-1-FISHIN-RO-001-EXT-01-amendment-06-2026-12-15.md` as the operative runbook and schedule.
+
+**Status:** `HISTORICAL DRAFT — Non-Operative Review Artifact Only` (not an execution authorization; does not amend `D-1-FISHIN-RO-001-EXT-01`)  
 **Authorization Record:** `D-1-FISHIN-RO-001-EXT-01` (Parent: `D-1-FISHIN-RO-001`, Category B-RO — Public Mainnet-Beta Read-Only)  
 **Scheduled Execution Window:** December 14, 2026, **08:00–09:00 UTC** (**16:00–17:00 PHT**)  
 **Designated Operator:** `sethoshi18`  
