@@ -263,7 +263,7 @@ function trustedArtifactRecord(zipLen: number, overrides?: Record<string, unknow
     name: CLAIMS_PRODUCER_ARTIFACT_NAME,
     expired: false,
     size_in_bytes: zipLen,
-    archive_download_url: `https://api.github.com/repos/${REPO}/actions/runs/${RUN_ID}/artifacts/9001/zip`,
+    archive_download_url: `https://api.github.com/repos/${REPO}/actions/artifacts/9001/zip`,
     // Real artifact records carry this GitHub-authoritative run binding:
     workflow_run: { id: RUN_ID, head_sha: COMMIT, head_branch: BRANCH, workflow_id: WORKFLOW_ID },
     ...overrides,
@@ -302,7 +302,7 @@ function mockGithub(opts?: {
               name: "sink-ledger.json",
               expired: false,
               size_in_bytes: ledgerZip.length,
-              archive_download_url: `https://api.github.com/repos/${REPO}/actions/runs/${RUN_ID}/artifacts/9002/zip`,
+              archive_download_url: `https://api.github.com/repos/${REPO}/actions/artifacts/9002/zip`,
               workflow_run: { id: RUN_ID, head_sha: COMMIT, head_branch: BRANCH, workflow_id: WORKFLOW_ID },
             }]
           : []),
@@ -333,14 +333,14 @@ function mockGithub(opts?: {
       if (opts?.artifactsStatus) return new Response(null, { status: opts.artifactsStatus });
       return new Response(JSON.stringify({ total_count: artifacts.length, artifacts }), { status: 200 });
     }
-    if (path === `/repos/${REPO}/actions/runs/${RUN_ID}/artifacts/9001/zip`) {
+    if (path === `/repos/${REPO}/actions/artifacts/9001/zip`) {
       if (opts?.zipStatus) return new Response(null, { status: opts.zipStatus });
       if (opts?.redirect) {
         return new Response(null, { status: 302, headers: { location: "https://blob.example/claims-artifact-zip" } });
       }
       return new Response(Buffer.from(zip), { status: 200 });
     }
-    if (path === `/repos/${REPO}/actions/runs/${RUN_ID}/artifacts/9002/zip`) {
+    if (path === `/repos/${REPO}/actions/artifacts/9002/zip`) {
       return new Response(Buffer.from(ledgerZip as Uint8Array), { status: 200 });
     }
     if (path === "/claims-artifact-zip" || path.startsWith("https://blob.example")) {

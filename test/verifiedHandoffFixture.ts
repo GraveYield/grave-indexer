@@ -260,10 +260,10 @@ export function verifierFixtureMock(
     if (path === `/repos/${TRUSTED_CLAIMS_PRODUCER_REPO}/actions/runs/${runId}/artifacts?per_page=100`) {
       return new Response(JSON.stringify({ total_count: artifacts.length, artifacts }), { status: 200 });
     }
-    if (path === `/repos/${TRUSTED_CLAIMS_PRODUCER_REPO}/actions/runs/${runId}/artifacts/${artifactId}/zip`) {
+    if (path === `/repos/${TRUSTED_CLAIMS_PRODUCER_REPO}/actions/artifacts/${artifactId}/zip`) {
       return new Response(Buffer.from(zip), { status: 200 });
     }
-    if (ledgerZip !== null && path === `/repos/${TRUSTED_CLAIMS_PRODUCER_REPO}/actions/runs/${runId}/artifacts/${ledgerArtifactId}/zip`) {
+    if (ledgerZip !== null && path === `/repos/${TRUSTED_CLAIMS_PRODUCER_REPO}/actions/artifacts/${ledgerArtifactId}/zip`) {
       return new Response(Buffer.from(ledgerZip), { status: 200 });
     }
     return new Response(null, { status: 404 });
