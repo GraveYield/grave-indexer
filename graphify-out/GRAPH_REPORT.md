@@ -1,4 +1,4 @@
-# Graph Report - grave-indexer  (2026-12-15)
+# Graph Report - grave-indexer  (2026-12-16)
 
 ## Corpus Check
 - cluster-only mode — file stats not available
@@ -9,7 +9,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `17d780ac`
+- Built from commit: `3bf0b7f9`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
