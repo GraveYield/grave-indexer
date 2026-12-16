@@ -523,6 +523,8 @@ export interface ClaimsPublicationInput {
    * substitutes — every persisted value must originate from the validated
    * handoff.
    */
+  /** Optional commit SHA in the publication repo for the annotated git tag object (defaults to sourceCommit). */
+  tagTargetCommit?: string | undefined;
   trustedProducer: ClaimsTrustedProducerEvidence;
   /**
    * P125-01 (R1): the ORIGINAL verified handoff result from
@@ -1202,7 +1204,11 @@ export async function runClaimsPublicationSequence(opts: {
   let activated = false;
   let activatedTagObjectSha: string | null = null;
   try {
-  const newSha = await store.createTagObject({ message: claimsPointerJson, commitSha: input.sourceCommit });
+  const tagTargetCommit = input.tagTargetCommit ?? input.sourceCommit;
+  if (!/^[0-9a-f]{40}$/.test(tagTargetCommit)) {
+    throw new ClaimsPublicationError(`invalid tagTargetCommit: ${JSON.stringify(tagTargetCommit)}`);
+  }
+  const newSha = await store.createTagObject({ message: claimsPointerJson, commitSha: tagTargetCommit });
   await store.updateStableRef(newSha, { expectCurrentSha: previous?.tagObjectSha ?? null });
   activatedTagObjectSha = newSha;
   executed.push("activate-stable-reference");
