@@ -391,7 +391,7 @@ describe("I-06: producer-run handoff — input validation", () => {
       ref: "main",
     });
     // Fixture-shaped / malformed values are rejected (fail closed).
-    assert.equal(parseWorkflowRunPath(".github/workflows/claims-snapshot.yml"), null); // no @ref suffix
+    assert.deepEqual(parseWorkflowRunPath(".github/workflows/claims-snapshot.yml"), { file: ".github/workflows/claims-snapshot.yml", ref: null });
     assert.equal(parseWorkflowRunPath("@refs/heads/main"), null); // empty file part
     assert.equal(parseWorkflowRunPath(".github/workflows/claims-snapshot.yml@"), null); // empty ref part
     assert.equal(parseWorkflowRunPath("foo@bar@baz"), null); // two @ separators
@@ -575,15 +575,11 @@ describe("P125-01: trust-boundary rejections — every case through the REAL han
     assertNoZipDownload(requests, "untrusted path ref");
   });
 
-  test("run path WITHOUT the @ref suffix (simplified fixture shape) → reject fail-closed", async () => {
-    // A no-suffix path is NOT accepted: the ref is part of the trust
-    // decision, so a fixture-shaped value must not pass.
-    const { fetchImpl, requests } = mockGithub({ run: trustedRunRecord({ path: WORKFLOW_PATH }) });
-    await assert.rejects(
+  test("run path WITHOUT @ref suffix (real GitHub runs API shape) with trusted head_branch → accepted", async () => {
+    const { fetchImpl } = mockGithub({ run: trustedRunRecord({ path: WORKFLOW_PATH }) });
+    await assert.doesNotReject(() =>
       fetchVerifiedClaimsArtifactViaTestHarness({ ...handoffArgs(), testHarness: { fetchImpl, forTestHarnessUseOnly: true } }),
-      (e: ClaimsProducerHandoffError) => e.message.includes("NO usable workflow path") && e.message.includes("fail closed"),
     );
-    assertNoZipDownload(requests, "no-suffix path");
   });
 
   test("missing workflow path metadata (no path) → reject fail-closed", async () => {
@@ -933,7 +929,7 @@ describe("I-06: publish composition — invalid cases cause ZERO publication sid
       { label: "other repo", mock: mockGithub({ run: trustedRunRecord({ repository: { full_name: "evil/other" } }) }) },
       { label: "same display name, different path", mock: mockGithub({ run: trustedRunRecord({ path: `.github/workflows/lookalike.yml@refs/heads/main` }) }) },
       { label: "untrusted path ref", mock: mockGithub({ run: trustedRunRecord({ path: `${WORKFLOW_PATH}@refs/heads/dev`, head_branch: "dev" }) }) },
-      { label: "no-ref path (fixture shape)", mock: mockGithub({ run: trustedRunRecord({ path: WORKFLOW_PATH }) }) },
+      { label: "malformed empty-ref path", mock: mockGithub({ run: trustedRunRecord({ path: `${WORKFLOW_PATH}@` }) }) },
       { label: "different workflow id", mock: mockGithub({ run: trustedRunRecord({ workflow_id: 1_000_000 }) }) },
       { label: "untrusted workflow registry name", mock: mockGithub({ workflow: trustedWorkflowRecord({ name: "renamed-producer" }) }) },
       { label: "inactive workflow", mock: mockGithub({ workflow: trustedWorkflowRecord({ state: "disabled_inactivity" }) }) },
