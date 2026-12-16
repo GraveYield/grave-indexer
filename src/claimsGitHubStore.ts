@@ -168,12 +168,40 @@ export class GitHubClaimsReleaseStore implements ClaimsReleaseStore {
     return tags;
   }
 
+  private readonly draftIds = new Map<string, number>();
+
   /** POST /repos/{repo}/releases — draft, never latest. */
   async createDraftRelease(tag: string): Promise<void> {
-    await this.expectStatus(`/repos/${this.repo}/releases`, {
+    const res = await this.api(`/repos/${this.repo}/releases`, {
       method: "POST",
       body: JSON.stringify({ tag_name: tag, name: tag, draft: true, make_latest: "false" }),
-    }, [201]);
+    });
+    if (res.status !== 201) {
+      throw new GitHubStoreError(`/repos/${this.repo}/releases`, res.status, `expected 201, got ${res.status}`);
+    }
+    const rel = JSON.parse(Buffer.from(await readCapped(res, MAX_API_JSON_BYTES, "/repos/…/releases")).toString("utf8")) as Release;
+    if (typeof rel?.id !== "number") {
+      throw new GitHubStoreError("/repos/…/releases", res.status, "unexpected create-draft response shape");
+    }
+    this.draftIds.set(tag, rel.id);
+  }
+
+  private async draftReleaseByTag(tag: string): Promise<Release> {
+    const id = this.draftIds.get(tag);
+    if (id !== undefined) {
+      const rel = await this.apiJson<Release>(`/repos/${this.repo}/releases/${id}`);
+      if (typeof rel?.id !== "number" || !Array.isArray(rel.assets)) {
+        throw new GitHubStoreError(`/repos/…/releases/${id}`, null, "unexpected release response shape");
+      }
+      return rel;
+    }
+    const list = await this.apiJson<Release[]>(`/repos/${this.repo}/releases?per_page=100`);
+    const found = Array.isArray(list) ? list.find((r) => r.tag_name === tag && r.draft === true) : undefined;
+    if (!found || typeof found.id !== "number" || !Array.isArray(found.assets)) {
+      throw new GitHubStoreError(`/repos/…/releases/tags/${tag}`, 404, `draft release ${tag} not found`);
+    }
+    this.draftIds.set(tag, found.id);
+    return found;
   }
 
   private async releaseByTag(tag: string): Promise<Release> {
@@ -186,7 +214,7 @@ export class GitHubClaimsReleaseStore implements ClaimsReleaseStore {
 
   /** POST the upload URL of the draft release (per-asset). */
   async uploadDraftAsset(tag: string, name: string, bytes: Uint8Array): Promise<void> {
-    const rel = await this.releaseByTag(tag);
+    const rel = await this.draftReleaseByTag(tag);
     if (!rel.draft) {
       throw new GitHubStoreError(`/repos/…/releases/tags/${tag}`, null, "release is NOT a draft — refusing to upload into a published identity");
     }
@@ -210,7 +238,7 @@ export class GitHubClaimsReleaseStore implements ClaimsReleaseStore {
 
   /** GET the draft's asset bytes via its (url) API asset endpoint. */
   async fetchDraftAsset(tag: string, name: string): Promise<Uint8Array> {
-    const rel = await this.releaseByTag(tag);
+    const rel = await this.draftReleaseByTag(tag);
     const asset = rel.assets.find((a) => a.name === name);
     if (!asset) throw new GitHubStoreError(`/repos/…/releases/tags/${tag}`, 404, `asset ${name} not present on draft`);
     let assetOrigin: string;
@@ -243,7 +271,7 @@ export class GitHubClaimsReleaseStore implements ClaimsReleaseStore {
 
   /** PATCH /releases/{id} — draft → published, never latest. */
   async publishDraftRelease(tag: string): Promise<void> {
-    const rel = await this.releaseByTag(tag);
+    const rel = await this.draftReleaseByTag(tag);
     if (!rel.draft) throw new GitHubStoreError(`/repos/…/releases/tags/${tag}`, null, "release is not a draft (publish refused)");
     await this.expectStatus(`/repos/${this.repo}/releases/${rel.id}`, {
       method: "PATCH",
@@ -253,9 +281,10 @@ export class GitHubClaimsReleaseStore implements ClaimsReleaseStore {
 
   /** DELETE /releases/{id} — ONLY ever called on this run's draft. */
   async deleteDraftRelease(tag: string): Promise<void> {
-    const rel = await this.releaseByTag(tag);
+    const rel = await this.draftReleaseByTag(tag);
     if (!rel.draft) throw new GitHubStoreError(`/repos/…/releases/tags/${tag}`, null, "refusing to delete a PUBLISHED release");
     await this.expectStatus(`/repos/${this.repo}/releases/${rel.id}`, { method: "DELETE" }, [204]);
+    this.draftIds.delete(tag);
   }
 
   /** GET /repos/{repo}/git/ref/tags/claims-artifact-prod — null when 404. */

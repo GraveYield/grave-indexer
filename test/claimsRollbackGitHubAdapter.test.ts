@@ -425,6 +425,10 @@ class MockGitHubServer {
       return this.releases.has(tag) ? respond(200, this.releaseJson(tag)) : respond(404, { message: "Not Found" });
     }
     const relById = pathname.match(new RegExp(`^/repos/${REPO}/releases/(\\d+)$`));
+    if (method === "GET" && relById) {
+      const tag = [...this.releases.entries()].find(([, r]) => r.id === Number(relById[1]))?.[0];
+      return tag !== undefined ? respond(200, this.releaseJson(tag)) : respond(404, { message: "Not Found" });
+    }
     if (method === "PATCH" && relById) {
       const tag = [...this.releases.entries()].find(([, r]) => r.id === Number(relById[1]))?.[0];
       if (tag === undefined) return respond(404, { message: "Not Found" });
