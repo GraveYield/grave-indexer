@@ -273,6 +273,7 @@ async function main(): Promise<number> {
         input: {
           artifactBytes: handoff.bytes,
           sourceCommit: args.sourceCommit,
+          tagTargetCommit: process.env["GITHUB_SHA"]?.trim() || undefined,
           producer: { identity: args.producerIdentity, version: args.producerVersion },
           publishedAtUnixMs: Date.now(),
           trustedProducer: claimsTrustedProducerEvidenceFromHandoff(handoff),
