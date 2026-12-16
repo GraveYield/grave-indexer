@@ -405,6 +405,14 @@ describe("D4 review: GitHub adapter (controlled mock, no network)", () => {
         const assetId = new Map([...rel.assets.entries()].map(([n], i) => [n, i + 1]));
         return json({ id: rel.id, tag_name: tag, draft: rel.draft, assets: [...rel.assets.entries()].map(([n, b]) => ({ id: assetId.get(n), name: n, size: b.byteLength, url: `https://api.github.com/repos/o/r/releases/assets/${assetId.get(n)}`, browser_download_url: `https://github.com/o/r/releases/download/${tag}/${n}` })) });
       }
+      if (path.match(/^\/repos\/o\/r\/releases\/\d+$/) && method === "GET") {
+        const id = Number(path.split("/").pop());
+        const entry = [...releases.entries()].find(([, r]) => r.id === id);
+        if (!entry) return new Response(null, { status: 404 });
+        const [tag, rel] = entry;
+        const assetId = new Map([...rel.assets.entries()].map(([n], i) => [n, i + 1]));
+        return json({ id: rel.id, tag_name: tag, draft: rel.draft, assets: [...rel.assets.entries()].map(([n, b]) => ({ id: assetId.get(n), name: n, size: b.byteLength, url: `https://api.github.com/repos/o/r/releases/assets/${assetId.get(n)}`, browser_download_url: `https://github.com/o/r/releases/download/${tag}/${n}` })) });
+      }
       if (path.startsWith("/repos/o/r/releases/") && method === "PATCH") {
         const id = Number(path.split("/").pop());
         const rel = [...releases.values()].find((r) => r.id === id)!;
