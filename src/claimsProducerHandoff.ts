@@ -721,7 +721,7 @@ async function retrieveRunArtifact(
 
   // Bounded download (follows at most one redirect; the streamed read is
   // capped INDEPENDENTLY of the API-recorded size).
-  const zipUrl = `${base}/actions/runs/${opts.runId}/artifacts/${artifactId}/zip`;
+  const zipUrl = `${base}/actions/artifacts/${artifactId}/zip`;
   const zipRes = await fetchImpl(zipUrl, {
     headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" },
     redirect: "manual",
