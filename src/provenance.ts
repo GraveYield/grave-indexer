@@ -19,8 +19,11 @@ import type { PublicKey } from "@solana/web3.js";
 
 export type Cluster = "devnet" | "mainnet-beta";
 
+/** Destination clusters that can receive issued C1 evidence bundles (M1 §7.8). */
+export type DestinationCluster = Cluster | "local-mainnet-fork";
+
 /** How the record reached us. URLs never appear in provenance. */
-export type EndpointKind = "public-rpc" | "private-rpc";
+export type EndpointKind = "public-rpc" | "private-rpc" | "local-fork-rpc";
 
 /** Provenance attached to every discovery / derivation record. */
 export interface Provenance {
@@ -57,15 +60,26 @@ const PUBLIC_RPC_HOSTNAMES = new Set([
   "api.devnet.solana.com",
 ]);
 
+const LOOPBACK_RPC_HOSTNAMES = new Set([
+  "localhost",
+  "127.0.0.1",
+  "::1",
+  "[::1]",
+]);
+
 /** Classify an RPC endpoint for provenance WITHOUT retaining the URL. */
 export function endpointKindFor(rpcUrl: string): EndpointKind {
   try {
     const { hostname } = new URL(rpcUrl);
-    if (PUBLIC_RPC_HOSTNAMES.has(hostname.toLowerCase())) {
+    const lower = hostname.toLowerCase();
+    if (LOOPBACK_RPC_HOSTNAMES.has(lower)) {
+      return "local-fork-rpc";
+    }
+    if (PUBLIC_RPC_HOSTNAMES.has(lower)) {
       return "public-rpc";
     }
   } catch {
-    /* unparseable URL cannot match a public cluster hostname */
+    /* unparseable URL cannot match a public or loopback cluster hostname */
   }
   return "private-rpc";
 }

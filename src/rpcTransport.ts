@@ -1039,6 +1039,7 @@ export async function rpcJsonRequest(
 const PROVIDER_MIN_INTERVAL_MS: Record<EndpointKind, number> = {
   "public-rpc": 250,
   "private-rpc": 25,
+  "local-fork-rpc": 0,
 };
 
 interface GovernorState {

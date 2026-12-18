@@ -421,7 +421,7 @@ export async function cmdCollect(
         derivationCluster: config.discoveryCluster,
         scannerProgramId: config.scannerProgramId,
         vaultProgramId: config.vaultProgramId,
-        destinationCluster: "devnet",
+        destinationCluster: config.destinationCluster ?? "devnet",
       });
       health.recordSuccess("evidence", Date.now() - tIssue);
 
@@ -441,8 +441,9 @@ export async function cmdCollect(
       const file = join(config.dataDir, "evidence", `evidence-${poolStr}.json`);
       writeJson(file, bundle);
 
-      // Verify immediately against live devnet state.
-      const result = await verifyEvidenceBundle(devnetConn, "devnet", bundle, {
+      // Verify immediately against live destination cluster state.
+      const destCluster = config.destinationCluster ?? "devnet";
+      const result = await verifyEvidenceBundle(devnetConn, destCluster, bundle, {
         journal: new ReplayJournal(null), // fresh journal: issuance record must not trip the replay guard here
       });
       health.recordSuccess("verifier", 0);
@@ -450,7 +451,7 @@ export async function cmdCollect(
 
       console.log(`[issued] ${poolStr}`);
       console.log(`  last_swap: ${new Date(activity.lastSwapUnixTs * 1000).toISOString()} (slot ${activity.lastSwapSlot}, sig ${activity.lastSwapSignature.slice(0, 12)}…)`);
-      console.log(`  issued_slot: ${bundle.issuance.issuedSlot} (devnet)`);
+      console.log(`  issued_slot: ${bundle.issuance.issuedSlot} (${destCluster})`);
       console.log(`  verify: ${summarizeVerifyResult(result)}`);
       console.log(`  bundle: ${file}`);
       issued++;

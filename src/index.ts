@@ -23,6 +23,7 @@ import { GraveYieldClient, type Phase1Input } from "@graveyield/sdk";
 import { PublicKey } from "@solana/web3.js";
 import type { TransactionInstruction } from "@solana/web3.js";
 import type { EvidenceBundle } from "./evidence.js";
+import type { DestinationCluster } from "./provenance.js";
 import type { OracleSigner } from "./sign.js";
 import { issueEvidenceBundle as issueBundle } from "./issue.js";
 
@@ -40,7 +41,7 @@ export interface EvidenceIssuanceInput {
   derivationCluster: "devnet" | "mainnet-beta";
   scannerProgramId: PublicKey;
   vaultProgramId: PublicKey;
-  destinationCluster: "devnet" | "mainnet-beta";
+  destinationCluster: DestinationCluster;
   discoveryFingerprint?: string | null;
   /** Issue at this exact slot (else a recent finalized slot is used). */
   issuedSlot?: number;

@@ -20,7 +20,7 @@ import {
   ATTESTATION_MSG_LEN,
   type LastSwapAttestation,
 } from "@graveyield/sdk";
-import type { Cluster } from "./provenance.js";
+import type { Cluster, DestinationCluster } from "./provenance.js";
 
 export const EVIDENCE_SCHEMA_VERSION = 1;
 
@@ -40,7 +40,7 @@ export interface EvidenceBundle {
   schemaVersion: number;
   /** The GraveScanner instance the evidence is destined for. */
   destination: {
-    cluster: Cluster;
+    cluster: DestinationCluster;
     scannerProgramId: string;
     protocolConfigPda: string;
   };
@@ -73,7 +73,7 @@ export interface EvidenceBundle {
 }
 
 export interface BuildEvidenceBundleInput {
-  destination: { cluster: Cluster; scannerProgramId: PublicKey; protocolConfigPda: PublicKey };
+  destination: { cluster: DestinationCluster; scannerProgramId: PublicKey; protocolConfigPda: PublicKey };
   poolIdentity: EvidencePoolIdentity;
   activity: { lastSwapUnixTs: number; lastSwapSlot: number; lastSwapSignature: string; derivationCluster: Cluster };
   issuance: { issuedSlot: number; slotHash: Uint8Array; issuedAtUnixMs: number };
@@ -197,8 +197,14 @@ export function parseEvidenceBundle(raw: unknown): EvidenceBundle {
   if (b.schemaVersion !== EVIDENCE_SCHEMA_VERSION) {
     throw new MalformedEvidenceError(`unsupported schemaVersion: ${String(b.schemaVersion)}`);
   }
-  if (b.destination?.cluster !== "devnet" && b.destination?.cluster !== "mainnet-beta") {
-    throw new MalformedEvidenceError("destination.cluster must be devnet or mainnet-beta");
+  if (
+    b.destination?.cluster !== "devnet" &&
+    b.destination?.cluster !== "mainnet-beta" &&
+    b.destination?.cluster !== "local-mainnet-fork"
+  ) {
+    throw new MalformedEvidenceError(
+      "destination.cluster must be devnet, mainnet-beta, or local-mainnet-fork",
+    );
   }
   mustBeBase58Pubkey("destination.scannerProgramId", b.destination.scannerProgramId);
   mustBeBase58Pubkey("destination.protocolConfigPda", b.destination.protocolConfigPda);
