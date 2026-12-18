@@ -39,7 +39,7 @@ import {
 } from "./evidence.js";
 import { verifyAttestationSignature } from "./sign.js";
 import { ReplayJournal } from "./journal.js";
-import { sha256Hex, type Cluster } from "./provenance.js";
+import { sha256Hex, type DestinationCluster } from "./provenance.js";
 
 /** Verifier check identifiers — named after their on-chain analogues. */
 export type VerificationCheckId =
@@ -79,7 +79,7 @@ export interface VerifyResult {
   firstFailure?: VerificationCheck;
   bundle: EvidenceBundle;
   verifiedAtUnixMs: number;
-  cluster: Cluster;
+  cluster: DestinationCluster;
   /** The configured oracle observed on chain during this verification. */
   configuredOracle: string | null;
 }
@@ -189,7 +189,7 @@ async function resolveSlotHash(
  */
 export async function verifyEvidenceBundle(
   connection: Connection,
-  cluster: Cluster,
+  cluster: DestinationCluster,
   rawBundle: unknown,
   opts: VerifyOptions = {},
 ): Promise<VerifyResult> {
@@ -412,7 +412,7 @@ function finish(
   bundle: EvidenceBundle,
   outcome: VerifyResult["outcome"],
   verifiedAtUnixMs: number,
-  cluster: Cluster,
+  cluster: DestinationCluster,
   configuredOracle: string | null,
   firstFailure?: VerificationCheck,
 ): VerifyResult {

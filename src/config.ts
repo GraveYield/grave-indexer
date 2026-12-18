@@ -20,6 +20,7 @@
 
 import { PublicKey } from "@solana/web3.js";
 import bs58 from "bs58";
+import type { DestinationCluster } from "./provenance.js";
 
 /** NS-3 GraveScanner program ID (assigned, DR-002; deployed and accepted 2026-11-12 — see graveyield-protocol docs/DEVNET.md). */
 export const DEVNET_SCANNER_PROGRAM_ID = new PublicKey(
@@ -68,6 +69,8 @@ export interface PipelineConfig {
   discoveryCluster: "devnet" | "mainnet-beta";
   /** Verification / evidence-issuance RPC endpoint (default devnet). */
   verificationRpcUrl: string;
+  /** Destination cluster for evidence issuance (M1 §7.8). */
+  destinationCluster?: DestinationCluster;
   /** GraveScanner program id on the verification cluster. */
   scannerProgramId: PublicKey;
   /** GraveVault program id on the verification cluster. */
@@ -109,7 +112,40 @@ export function loadPipelineConfig(): PipelineConfig {
   const discoveryRpcUrl = process.env.DISCOVERY_RPC_URL ?? "https://api.mainnet-beta.solana.com";
   const discoveryCluster =
     (process.env.DISCOVERY_CLUSTER ?? "mainnet-beta") === "devnet" ? "devnet" : "mainnet-beta";
-  const verificationRpcUrl = process.env.DEVNET_RPC_URL ?? "https://api.devnet.solana.com";
+  const destEnv = (process.env.DESTINATION_CLUSTER ?? "devnet").trim();
+  let destinationCluster: DestinationCluster;
+  if (destEnv === "devnet" || destEnv === "mainnet-beta" || destEnv === "local-mainnet-fork") {
+    destinationCluster = destEnv;
+  } else {
+    throw new Error(
+      `Unsupported DESTINATION_CLUSTER "${destEnv}" — expected devnet, mainnet-beta, or local-mainnet-fork`,
+    );
+  }
+  const verificationRpcUrl =
+    process.env.VERIFICATION_RPC_URL ??
+    process.env.DEVNET_RPC_URL ??
+    (destinationCluster === "local-mainnet-fork"
+      ? "http://127.0.0.1:8899"
+      : "https://api.devnet.solana.com");
+  if (destinationCluster === "local-mainnet-fork") {
+    let parsed: URL;
+    try {
+      parsed = new URL(verificationRpcUrl);
+    } catch {
+      throw new Error(
+        "local-mainnet-fork requires a valid loopback verification RPC URL (http://127.0.0.1:<port>)",
+      );
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      (host !== "localhost" && host !== "127.0.0.1" && host !== "::1" && host !== "[::1]")
+    ) {
+      throw new Error(
+        "local-mainnet-fork refuses non-loopback verification RPC URL — use http://127.0.0.1:<port>",
+      );
+    }
+  }
   const scannerProgramId = process.env.SCANNER_PROGRAM_ID
     ? new PublicKey(process.env.SCANNER_PROGRAM_ID)
     : DEVNET_SCANNER_PROGRAM_ID;
@@ -124,6 +160,7 @@ export function loadPipelineConfig(): PipelineConfig {
     discoveryRpcUrl,
     discoveryCluster,
     verificationRpcUrl,
+    destinationCluster,
     scannerProgramId,
     vaultProgramId,
     maxPoolsPerScan: intEnv("MAX_POOLS_PER_SCAN", 500),
