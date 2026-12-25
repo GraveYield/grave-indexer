@@ -54,7 +54,7 @@ import {
 import type { PageLedgerEntry } from "./paginatedDiscovery.js";
 import { evaluateM1Sourcing, assertM1Sourcing } from "./m1Sourcing.js";
 import { buildM1WsolQuoteSideRpcFilter } from "./m1SourcingFilter.js";
-import { endpointKindFor, type Cluster } from "./provenance.js";
+import { endpointKindFor, type Cluster, type DestinationCluster } from "./provenance.js";
 import { governed, mapWithConcurrency } from "./rpcTransport.js";
 import { governedConnection } from "./governedConnection.js";
 import {
@@ -190,7 +190,7 @@ export async function cmdDiscover(config: PipelineConfig): Promise<number> {
     writeJson(join(config.dataDir, HEALTH_FILE), health.snapshot());
 
     console.log(`discovery: ${run.stats.parsedPools} pools parsed (${run.stats.malformedSkipped} malformed skipped, ${run.stats.unsupportedPairs} unsupported pairs)`);
-    console.log(`ingest: new=${result.counts.new} unchanged=${result.counts["duplicate-unchanged"]} changed=${result.counts.changed} conflicts=${result.counts.conflict}`);
+    console.log(`ingest: new=${result.counts.new} unchanged=${result.counts["duplicate-unchanged"]} changed=${result.counts.changed} conflicts=${result.counts.conflict} staleIgnored=${result.counts["stale-ignored"]}`);
     console.log(`health: ${health.snapshot().status}`);
     console.log(`artifacts: ${ledgerPath}, ${join(config.dataDir, SUMMARY_FILE)}`);
     return 0;
@@ -202,23 +202,25 @@ export async function cmdDiscover(config: PipelineConfig): Promise<number> {
   }
 }
 
-/** `verify-path` — run the devnet evidence-path matrix and persist the report. */
+/** `verify-path` — run the evidence-path matrix on the configured destination cluster and persist the report. */
 export async function cmdVerifyPath(
   config: PipelineConfig,
   opts: { allowFaucet?: boolean } = {},
 ): Promise<number> {
+  const cluster: DestinationCluster = config.destinationCluster ?? "devnet";
+  const allowFaucet = opts.allowFaucet === true && cluster !== "mainnet-beta";
   const connection = new Connection(config.verificationRpcUrl, "confirmed");
   mkdirSync(config.dataDir, { recursive: true });
 
-  console.log(`verify-path: cluster=${"devnet"} scanner=${config.scannerProgramId.toBase58()}`);
-  if (opts.allowFaucet) console.log("verify-path: faucet OPT-IN — an unfunded payer may request a devnet airdrop");
+  console.log(`verify-path: cluster=${cluster} scanner=${config.scannerProgramId.toBase58()}`);
+  if (allowFaucet) console.log(`verify-path: faucet OPT-IN — an unfunded payer may request a ${cluster} airdrop`);
   else console.log("verify-path: read-only faucet policy — no airdrop will be requested");
   const report = await runEvidencePathVerification({
     connection,
-    cluster: "devnet" as Cluster,
+    cluster,
     scannerProgramId: config.scannerProgramId,
     vaultProgramId: config.vaultProgramId,
-    allowFaucet: opts.allowFaucet === true,
+    allowFaucet,
   });
 
   const reportPath = join(config.dataDir, REPORT_FILE);

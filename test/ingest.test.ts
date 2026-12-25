@@ -126,6 +126,214 @@ describe("ingest ledger", () => {
     const torn = `${ledger.toJSONL()}\n{"poolAddress":"torn`;
     assert.equal(IngestLedger.fromJSONL(torn).size, 3);
   });
+
+  test("rewind behind slotLowerBound returns stale-ignored without overwriting state or clearing conflict", () => {
+    const ledger = new IngestLedger();
+    const seed = 0xb1;
+    const latest = makeRecord(seed, 0x11);
+    latest.provenance.slotLowerBound = 5_000_200;
+    latest.provenance.slotUpperBound = 5_000_210;
+    latest.provenance.cluster = "devnet";
+    latest.provenance.endpointKind = "private-rpc";
+    latest.provenance.fetchedAtUnixMs = 1_760_000_100_000;
+    ledger.ingestOne(latest, 2000);
+
+    // Put entry in conflict at slot 5_000_200.
+    const divergentSameSlot = makeRecord(seed, 0x22);
+    divergentSameSlot.provenance.slotLowerBound = 5_000_200;
+    divergentSameSlot.provenance.slotUpperBound = 5_000_210;
+    const conflictOut = ledger.ingestOne(divergentSameSlot, 2500);
+    assert.equal(conflictOut.status, "conflict");
+
+    // Rewound observation with different bytes must be stale-ignored.
+    const rewound = makeRecord(seed, 0x33);
+    rewound.provenance.slotLowerBound = 5_000_100;
+    rewound.provenance.slotUpperBound = 5_000_150;
+    rewound.provenance.cluster = "mainnet-beta";
+    rewound.provenance.endpointKind = "public-rpc";
+    rewound.provenance.fetchedAtUnixMs = 1_760_000_050_000;
+    const rewindOut = ledger.ingestOne(rewound, 3000);
+    assert.equal(rewindOut.status, "stale-ignored");
+    assert.equal(rewindOut.previousFingerprint, latest.raw.fingerprint);
+
+    const entry = ledger.get(synth(seed).toBase58())!;
+    assert.equal(entry.fingerprint, latest.raw.fingerprint);
+    assert.equal(entry.slotLowerBound, 5_000_200);
+    assert.equal(entry.slotUpperBound, 5_000_210);
+    assert.equal(entry.fetchedAtUnixMs, 1_760_000_100_000);
+    assert.equal(entry.cluster, "devnet");
+    assert.equal(entry.endpointKind, "private-rpc");
+    assert.equal(entry.conflicted, true);
+    assert.equal(entry.fingerprintHistory.length, 0);
+
+    // Rewound observation with identical bytes is duplicate-unchanged and keeps conflict.
+    const rewoundSame = makeRecord(seed, 0x11);
+    rewoundSame.provenance.slotLowerBound = 5_000_050;
+    rewoundSame.provenance.slotUpperBound = 5_000_060;
+    const rewindDup = ledger.ingestOne(rewoundSame, 3500);
+    assert.equal(rewindDup.status, "duplicate-unchanged");
+    assert.equal(ledger.get(synth(seed).toBase58())!.conflicted, true);
+
+    // Batch counts include stale-ignored.
+    const batch = ledger.ingestBatch([rewound], 4000);
+    assert.equal(batch.counts["stale-ignored"], 1);
+  });
+
+  test("overlapping-bracket observation keeps conflicted=true; strictly post-bracket clears it", () => {
+    const ledger = new IngestLedger();
+    const seed = 0xb2;
+    const first = makeRecord(seed, 0x01);
+    first.provenance.slotLowerBound = 5_000_100;
+    first.provenance.slotUpperBound = 5_000_120;
+    ledger.ingestOne(first, 1000);
+
+    const sameSlotConflict = makeRecord(seed, 0x02);
+    sameSlotConflict.provenance.slotLowerBound = 5_000_100;
+    sameSlotConflict.provenance.slotUpperBound = 5_000_120;
+    assert.equal(ledger.ingestOne(sameSlotConflict, 1500).status, "conflict");
+
+    // Overlapping bracket (110 <= 120): must keep conflicted = true on both same & changed bytes.
+    const overlapSame = makeRecord(seed, 0x01);
+    overlapSame.provenance.slotLowerBound = 5_000_110;
+    overlapSame.provenance.slotUpperBound = 5_000_120;
+    ledger.ingestOne(overlapSame, 2000);
+    assert.equal(ledger.get(synth(seed).toBase58())!.conflicted, true);
+
+    const overlapChanged = makeRecord(seed, 0x03);
+    overlapChanged.provenance.slotLowerBound = 5_000_115;
+    overlapChanged.provenance.slotUpperBound = 5_000_120;
+    assert.equal(ledger.ingestOne(overlapChanged, 2500).status, "changed");
+    assert.equal(ledger.get(synth(seed).toBase58())!.conflicted, true);
+
+    // Strictly post-bracket (121 > 120): clears conflicted.
+    const postBracket = makeRecord(seed, 0x04);
+    postBracket.provenance.slotLowerBound = 5_000_121;
+    postBracket.provenance.slotUpperBound = 5_000_125;
+    assert.equal(ledger.ingestOne(postBracket, 3000).status, "changed");
+    assert.equal(ledger.get(synth(seed).toBase58())!.conflicted, false);
+  });
+
+  test("provenanceOf preserves real provenance and falls back for legacy JSONL rows", () => {
+    const ledger = new IngestLedger();
+    const rec = makeRecord(0xb3, 0x05);
+    rec.provenance.cluster = "devnet";
+    rec.provenance.endpointKind = "local-fork-rpc";
+    ledger.ingestOne(rec, 1000);
+
+    const restored = IngestLedger.fromJSONL(ledger.toJSONL());
+    const prov = restored.provenanceOf(restored.get(rec.poolAddress.toBase58())!);
+    assert.equal(prov.source, "raydium-v4-gpa");
+    assert.equal(prov.cluster, "devnet");
+    assert.equal(prov.endpointKind, "local-fork-rpc");
+
+    const legacy = JSON.stringify({
+      poolAddress: synth(0xb4).toBase58(),
+      ammProgramId: synth(0x99).toBase58(),
+      fingerprint: sha256Hex(new Uint8Array([1, 2, 3])),
+      fingerprintHistory: [],
+      slotLowerBound: 100,
+      slotUpperBound: 101,
+      fetchedAtUnixMs: 1_700_000_000_000,
+      firstSeenAtMs: 1000,
+      lastSeenAtMs: 1000,
+      ingestCount: 1,
+      conflicted: false,
+      unsupported: false,
+    });
+    const legacyLedger = IngestLedger.fromJSONL(legacy);
+    const legacyProv = legacyLedger.provenanceOf(legacyLedger.get(synth(0xb4).toBase58())!);
+    assert.equal(legacyProv.source, "raydium-v4-gpa");
+    assert.equal(legacyProv.cluster, "mainnet-beta");
+    assert.equal(legacyProv.endpointKind, "public-rpc");
+  });
+
+  test("staleEntries and blockedEntries flag chain rewind via provenanceAgeSlots", () => {
+    const ledger = new IngestLedger();
+    const rec = makeRecord(0xb5, 0x07); // slotUpperBound = 5_000_001
+    ledger.ingestOne(rec, 1000);
+    // Simulate RPC rewind: currentSlot < entry.slotUpperBound.
+    const rewoundSlot = 4_999_000;
+    const stale = ledger.staleEntries(rewoundSlot, 400);
+    assert.equal(stale.length, 1);
+    assert.equal(stale[0]!.ageSlots, Number.MAX_SAFE_INTEGER);
+    const blocked = ledger.blockedEntries(rewoundSlot, 400);
+    assert.equal(blocked.length, 1);
+    assert.equal(blocked[0]!.poolAddress, rec.poolAddress.toBase58());
+  });
+
+  test("unbracketed observations (slotUpperBound < slotLowerBound) fail closed without clearing conflict or inverting bracket", () => {
+    // Part A: conflicted entry with unavailable closing bracket (500..0)
+    const ledgerA = new IngestLedger();
+    const seedA = 0xb6;
+    const unbracketed = makeRecord(seedA, 0x10);
+    unbracketed.provenance.slotLowerBound = 500;
+    unbracketed.provenance.slotUpperBound = 0;
+    ledgerA.ingestOne(unbracketed, 1000);
+
+    const conflictA = makeRecord(seedA, 0x20);
+    conflictA.provenance.slotLowerBound = 500;
+    conflictA.provenance.slotUpperBound = 0;
+    assert.equal(ledgerA.ingestOne(conflictA, 1500).status, "conflict");
+
+    // Same-slot duplicate 500..500 must NOT clear conflict or launder slotUpperBound.
+    const dupRepaired = makeRecord(seedA, 0x10);
+    dupRepaired.provenance.slotLowerBound = 500;
+    dupRepaired.provenance.slotUpperBound = 500;
+    assert.equal(ledgerA.ingestOne(dupRepaired, 2000).status, "duplicate-unchanged");
+    let entryA = ledgerA.get(synth(seedA).toBase58())!;
+    assert.equal(entryA.conflicted, true);
+    assert.equal(entryA.slotUpperBound, 0);
+
+    // Subsequent valid 501..502 also keeps conflicted = true because prior closing bound was unknown.
+    const postUnknown = makeRecord(seedA, 0x30);
+    postUnknown.provenance.slotLowerBound = 501;
+    postUnknown.provenance.slotUpperBound = 502;
+    assert.equal(ledgerA.ingestOne(postUnknown, 2500).status, "changed");
+    entryA = ledgerA.get(synth(seedA).toBase58())!;
+    assert.equal(entryA.conflicted, true);
+
+    // Part B: well-bracketed conflicted entry (500..510) vs incoming unbracketed (600..0)
+    const ledgerB = new IngestLedger();
+    const seedB = 0xb7;
+    const firstB = makeRecord(seedB, 0x40);
+    firstB.provenance.slotLowerBound = 500;
+    firstB.provenance.slotUpperBound = 510;
+    firstB.provenance.fetchedAtUnixMs = 1_760_000_000_000;
+    ledgerB.ingestOne(firstB, 1000);
+
+    const conflictB = makeRecord(seedB, 0x50);
+    conflictB.provenance.slotLowerBound = 500;
+    conflictB.provenance.slotUpperBound = 510;
+    assert.equal(ledgerB.ingestOne(conflictB, 1500).status, "conflict");
+
+    // Same-bytes unbracketed 600..0 must NOT clear conflict or invert stored bracket.
+    const dupUnbracketed = makeRecord(seedB, 0x40);
+    dupUnbracketed.provenance.slotLowerBound = 600;
+    dupUnbracketed.provenance.slotUpperBound = 0;
+    dupUnbracketed.provenance.fetchedAtUnixMs = 1_760_000_999_000;
+    assert.equal(ledgerB.ingestOne(dupUnbracketed, 2000).status, "duplicate-unchanged");
+    let entryB = ledgerB.get(synth(seedB).toBase58())!;
+    assert.equal(entryB.conflicted, true);
+    assert.equal(entryB.slotLowerBound, 500);
+    assert.equal(entryB.slotUpperBound, 510);
+    assert.equal(entryB.fetchedAtUnixMs, 1_760_000_000_000);
+
+    // Different-bytes unbracketed 600..0 returns stale-ignored without mutating state or history.
+    const changedUnbracketed = makeRecord(seedB, 0x60);
+    changedUnbracketed.provenance.slotLowerBound = 600;
+    changedUnbracketed.provenance.slotUpperBound = 0;
+    changedUnbracketed.provenance.fetchedAtUnixMs = 1_760_000_999_000;
+    const staleOut = ledgerB.ingestOne(changedUnbracketed, 2500);
+    assert.equal(staleOut.status, "stale-ignored");
+    assert.equal(staleOut.previousFingerprint, firstB.raw.fingerprint);
+    entryB = ledgerB.get(synth(seedB).toBase58())!;
+    assert.equal(entryB.conflicted, true);
+    assert.equal(entryB.fingerprint, firstB.raw.fingerprint);
+    assert.equal(entryB.fingerprintHistory.length, 0);
+    assert.equal(entryB.slotLowerBound, 500);
+    assert.equal(entryB.slotUpperBound, 510);
+    assert.equal(entryB.fetchedAtUnixMs, 1_760_000_000_000);
+  });
 });
 
 describe("discovery (mocked RPC)", () => {

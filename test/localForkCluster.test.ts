@@ -5,16 +5,17 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { Keypair, PublicKey } from "@solana/web3.js";
-import { scannerProtocolConfigPda } from "@graveyield/sdk";
+import { Keypair, PublicKey, SYSVAR_SLOT_HASHES_PUBKEY, type Connection } from "@solana/web3.js";
+import { AccountDisc, scannerProtocolConfigPda, vaultProtocolConfigPda } from "@graveyield/sdk";
 
-import { loadPipelineConfig, DEVNET_SCANNER_PROGRAM_ID } from "../src/config.js";
+import { loadPipelineConfig, DEVNET_SCANNER_PROGRAM_ID, DEVNET_VAULT_PROGRAM_ID } from "../src/config.js";
 import {
   buildEvidenceBundle,
   buildEvidenceMessage,
   MalformedEvidenceError,
   parseEvidenceBundle,
 } from "../src/evidence.js";
+import { runEvidencePathVerification } from "../src/evidencePath.js";
 import { endpointKindFor } from "../src/provenance.js";
 import { generateDisposableOracleSigner, signAttestationMessage } from "../src/sign.js";
 
@@ -112,5 +113,79 @@ describe("M1 §7.8 local-mainnet-fork destination cluster support", () => {
       if (prevDev === undefined) delete process.env.DEVNET_RPC_URL;
       else process.env.DEVNET_RPC_URL = prevDev;
     }
+  });
+
+  it("runEvidencePathVerification supports local-mainnet-fork while keeping derivationCluster mainnet-beta", async () => {
+    const oracle = await generateDisposableOracleSigner();
+    const governance = (await Keypair.generate()).publicKey;
+    const scannerConfigPda = scannerProtocolConfigPda(DEVNET_SCANNER_PROGRAM_ID);
+    const vaultConfigPda = vaultProtocolConfigPda(DEVNET_VAULT_PROGRAM_ID);
+
+    const scannerCfg = Buffer.alloc(252);
+    Buffer.from(AccountDisc.ProtocolConfig).copy(scannerCfg, 0);
+    Buffer.from(governance.toBytes()).copy(scannerCfg, 8);
+    Buffer.from(governance.toBytes()).copy(scannerCfg, 40);
+    scannerCfg.writeBigUInt64LE(7_776_000n, 80);
+    scannerCfg.writeUInt16LE(9_900, 88);
+    scannerCfg.writeBigUInt64LE(500_000_000n, 90);
+    scannerCfg.writeBigUInt64LE(1_209_600n, 98);
+    scannerCfg.writeBigUInt64LE(1_000n, 106);
+    scannerCfg.writeBigInt64LE(3_600n, 114);
+    Buffer.from(oracle.publicKey.toBytes()).copy(scannerCfg, 123);
+    Buffer.from(oracle.publicKey.toBytes()).copy(scannerCfg, 155);
+    scannerCfg.writeUInt8(255, 187);
+    scannerCfg.writeBigInt64LE(259_200n, 188);
+
+    const vaultCfg = Buffer.alloc(210);
+    Buffer.from(AccountDisc.ProtocolConfig).copy(vaultCfg, 0);
+    Buffer.from(governance.toBytes()).copy(vaultCfg, 8);
+    Buffer.from(governance.toBytes()).copy(vaultCfg, 40);
+    vaultCfg.writeUInt16LE(4_000, 80);
+    vaultCfg.writeUInt16LE(4_000, 82);
+    vaultCfg.writeUInt16LE(2_000, 84);
+    vaultCfg.writeBigUInt64LE(1_000_000_000n, 86);
+    vaultCfg.writeUInt16LE(300, 94);
+    vaultCfg.writeBigUInt64LE(666_666n, 96);
+    vaultCfg.writeBigInt64LE(259_200n, 104);
+    vaultCfg.writeUInt8(255, 113);
+    Buffer.from(oracle.publicKey.toBytes()).copy(vaultCfg, 114);
+    vaultCfg.writeUInt16LE(100, 146);
+
+    const slotHashes = Buffer.alloc(8 + 40);
+    slotHashes.writeBigUInt64LE(1n, 0);
+    slotHashes.writeBigUInt64LE(300_000_000n, 8);
+    Buffer.alloc(32, 0xcd).copy(slotHashes, 16);
+
+    const loader = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
+    const accounts = new Map<string, { owner: PublicKey; executable: boolean; data: Buffer }>([
+      [DEVNET_SCANNER_PROGRAM_ID.toBase58(), { owner: loader, executable: true, data: Buffer.alloc(64) }],
+      [DEVNET_VAULT_PROGRAM_ID.toBase58(), { owner: loader, executable: true, data: Buffer.alloc(64) }],
+      [scannerConfigPda.toBase58(), { owner: DEVNET_SCANNER_PROGRAM_ID, executable: false, data: scannerCfg }],
+      [vaultConfigPda.toBase58(), { owner: DEVNET_VAULT_PROGRAM_ID, executable: false, data: vaultCfg }],
+      [SYSVAR_SLOT_HASHES_PUBKEY.toBase58(), { owner: new PublicKey("Sysvar1111111111111111111111111111111111111"), executable: false, data: slotHashes }],
+    ]);
+
+    const conn = {
+      getSlot: async () => 300_000_005,
+      getAccountInfo: async (pk: PublicKey) => {
+        const hit = accounts.get(pk.toBase58());
+        return hit ? { owner: hit.owner, executable: hit.executable, data: hit.data, lamports: 1_000_000_000 } : null;
+      },
+    } as unknown as Connection;
+
+    const report = await runEvidencePathVerification({
+      connection: conn,
+      cluster: "local-mainnet-fork",
+      scannerProgramId: DEVNET_SCANNER_PROGRAM_ID,
+      vaultProgramId: DEVNET_VAULT_PROGRAM_ID,
+      oracle,
+      allowSimulation: false,
+      nowUnixSeconds: 1_760_000_000,
+    });
+    assert.equal(report.cluster, "local-mainnet-fork");
+    assert.equal(report.allPass, true);
+    const verifierCases = report.cases.filter((c) => c.layer === "verifier-live");
+    assert.ok(verifierCases.length >= 6);
+    assert.ok(verifierCases.every((c) => c.pass && !c.skipped));
   });
 });

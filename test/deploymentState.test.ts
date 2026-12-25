@@ -122,10 +122,11 @@ function programAccount(): MockAccount {
 }
 
 /**
- * Byte-exact GraveScanner ProtocolConfig (188 bytes) per the SDK borsh
+ * Byte-exact GraveScanner ProtocolConfig (252 bytes) per the Phase 1 SDK borsh
  * layout: disc(8) authority(32) pending(32) eta(i64) inactivity(u64)
  * collapse(u16) minTvl(u64) staleness(u64) dust(u64) certTtl(i64)
- * paused(1) activityOracle(32) launchPriceOracle(32) bump(1).
+ * paused(1) activityOracle(32) launchPriceOracle(32) bump(1)
+ * timelockSeconds(i64) reserved(56).
  */
 function scannerConfigAccount(opts: {
   authority: PublicKey;
@@ -133,7 +134,7 @@ function scannerConfigAccount(opts: {
   launchPriceOracle?: PublicKey;
   bump?: number;
 }): MockAccount {
-  const buf = Buffer.alloc(188);
+  const buf = Buffer.alloc(252);
   Buffer.from(AccountDisc.ProtocolConfig).copy(buf, 0);
   Buffer.from(opts.authority.toBytes()).copy(buf, 8);
   Buffer.from(opts.authority.toBytes()).copy(buf, 40); // pendingAuthority
@@ -148,6 +149,7 @@ function scannerConfigAccount(opts: {
   Buffer.from((opts.activityOracle ?? opts.authority).toBytes()).copy(buf, 123);
   Buffer.from((opts.launchPriceOracle ?? opts.authority).toBytes()).copy(buf, 155);
   buf.writeUInt8(opts.bump ?? 255, 187);
+  buf.writeBigInt64LE(259_200n, 188); // timelockSeconds (72h)
   return { owner: SCANNER, executable: false, data: new Uint8Array(buf) };
 }
 
@@ -166,13 +168,12 @@ function installReadyWorld(state: MockState): void {
   );
 }
 
-/** Byte-exact GraveVault ProtocolConfig (185 bytes) per the SDK borsh layout. */
+/** Byte-exact GraveVault ProtocolConfig (210 bytes) per the Phase 1 SDK borsh layout. */
 function vaultConfigAccount(opts: { authority: PublicKey }): MockAccount {
   // disc(8) authority(32) pending(32) eta(i64) lpHolder(u16) salvor(u16)
   // protocol(u16) maxPrioFee(u64) slippage(u16) dust(u64) timelock(i64)
-  // paused(1) bump(1) = 8+32+32+8+2+2+2+8+2+8+8+1+1 = 114... the decoder
-  // reads exactly the fields below; length is derived from the writes.
-  const buf = Buffer.alloc(114);
+  // paused(1) bump(1) snapshotOracle(32) minLpBurnBps(u16) reserved(62) = 210.
+  const buf = Buffer.alloc(210);
   Buffer.from(AccountDisc.ProtocolConfig).copy(buf, 0);
   Buffer.from(opts.authority.toBytes()).copy(buf, 8);
   Buffer.from(opts.authority.toBytes()).copy(buf, 40);
@@ -186,6 +187,8 @@ function vaultConfigAccount(opts: { authority: PublicKey }): MockAccount {
   buf.writeBigInt64LE(259_200n, 104);
   buf.writeUInt8(0, 112);
   buf.writeUInt8(255, 113);
+  Buffer.from(opts.authority.toBytes()).copy(buf, 114); // snapshotOracle
+  buf.writeUInt16LE(100, 146); // minLpBurnBps (1.00% default)
   return { owner: VAULT, executable: false, data: new Uint8Array(buf) };
 }
 

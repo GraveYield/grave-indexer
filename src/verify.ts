@@ -160,6 +160,7 @@ async function resolveSlotHash(
   slot: number,
   retries: number,
 ): Promise<{ hash: Uint8Array | null; indeterminate: boolean }> {
+  let sawTransientRpcError = false;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       const hash = await fetchSlotHash(connection, slot);
@@ -177,9 +178,10 @@ async function resolveSlotHash(
         return { hash: null, indeterminate: false };
       }
       // RPC hiccup: retry, then report indeterminate below.
+      sawTransientRpcError = true;
     }
   }
-  return { hash: null, indeterminate: retries > 0 };
+  return { hash: null, indeterminate: sawTransientRpcError };
 }
 
 /**
@@ -375,19 +377,23 @@ export async function verifyEvidenceBundle(
   }
 
   // ---- Outcome synthesis (mirrors on-chain short-circuit order)
-  const firstFailure = checks.find((c) => !c.ok);
+  const firstSubstantiveFailure = checks.find((c) => !c.ok && c.outcome !== "indeterminate");
   const indeterminate = checks.find((c) => c.outcome === "indeterminate");
   let outcome: VerifyResult["outcome"];
-  if (firstFailure?.id === "ATTESTATION_ORACLE") {
-    const othersOk = checks.every((c) => c.id === "ATTESTATION_ORACLE" || c.ok);
-    outcome = othersOk ? "oracle-gated" : "rejected";
-  } else if (firstFailure) {
+  if (firstSubstantiveFailure?.id === "ATTESTATION_ORACLE") {
+    const otherFailed = checks.some(
+      (c) => c.id !== "ATTESTATION_ORACLE" && !c.ok && c.outcome !== "indeterminate",
+    );
+    outcome = otherFailed ? "rejected" : indeterminate ? "indeterminate" : "oracle-gated";
+  } else if (firstSubstantiveFailure) {
     outcome = "rejected";
   } else if (indeterminate) {
     outcome = "indeterminate";
   } else {
     outcome = "verified";
   }
+  const firstFailure =
+    outcome === "indeterminate" ? indeterminate : (firstSubstantiveFailure ?? indeterminate);
 
   // ---- Journal the observation so a re-verification of the SAME
   //      (msg, pool, issuedSlot) is caught as a replay. Only bundles that

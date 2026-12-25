@@ -157,7 +157,7 @@ function programAccount(): MockAccount {
 }
 
 /**
- * Byte-exact GraveScanner ProtocolConfig (188 bytes) per the SDK borsh
+ * Byte-exact GraveScanner ProtocolConfig (252 bytes) per the Phase 1 SDK borsh
  * layout (same builder as deploymentState.test.ts), with the ORACLE
  * fields pointed at the caller's fixed oracle so the canonical
  * verifier-level case resolves its final gate.
@@ -167,7 +167,7 @@ function scannerConfigAccount(opts: {
   activityOracle: PublicKey;
   launchPriceOracle: PublicKey;
 }): MockAccount {
-  const buf = Buffer.alloc(188);
+  const buf = Buffer.alloc(252);
   Buffer.from(AccountDisc.ProtocolConfig).copy(buf, 0);
   Buffer.from(opts.authority.toBytes()).copy(buf, 8);
   Buffer.from(opts.authority.toBytes()).copy(buf, 40); // pendingAuthority
@@ -182,12 +182,13 @@ function scannerConfigAccount(opts: {
   Buffer.from(opts.activityOracle.toBytes()).copy(buf, 123);
   Buffer.from(opts.launchPriceOracle.toBytes()).copy(buf, 155);
   buf.writeUInt8(255, 187);
+  buf.writeBigInt64LE(259_200n, 188); // timelockSeconds (72h)
   return { owner: SCANNER, executable: false, data: new Uint8Array(buf) };
 }
 
-/** Byte-exact GraveVault ProtocolConfig (114 bytes), governance authority. */
+/** Byte-exact GraveVault ProtocolConfig (210 bytes), governance authority. */
 function vaultConfigAccount(opts: { authority: PublicKey }): MockAccount {
-  const buf = Buffer.alloc(114);
+  const buf = Buffer.alloc(210);
   Buffer.from(AccountDisc.ProtocolConfig).copy(buf, 0);
   Buffer.from(opts.authority.toBytes()).copy(buf, 8);
   Buffer.from(opts.authority.toBytes()).copy(buf, 40);
@@ -201,6 +202,8 @@ function vaultConfigAccount(opts: { authority: PublicKey }): MockAccount {
   buf.writeBigInt64LE(259_200n, 104);
   buf.writeUInt8(0, 112);
   buf.writeUInt8(255, 113);
+  Buffer.from(opts.authority.toBytes()).copy(buf, 114); // snapshotOracle
+  buf.writeUInt16LE(100, 146); // minLpBurnBps (1.00% default)
   return { owner: VAULT, executable: false, data: new Uint8Array(buf) };
 }
 
