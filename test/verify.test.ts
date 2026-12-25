@@ -18,7 +18,7 @@ import {
   buildEvidenceMessage,
   type EvidenceBundle,
 } from "../src/evidence.js";
-import { signAttestationMessage } from "../src/sign.js";
+import { generateDisposableOracleSigner, signAttestationMessage } from "../src/sign.js";
 import { verifyEvidenceBundle, summarizeVerifyResult, type VerificationCheckId } from "../src/verify.js";
 import { ReplayJournal } from "../src/journal.js";
 import { synth, testOracle } from "./fixtures.js";
@@ -316,8 +316,10 @@ describe("evidence verifier — rejection matrix", () => {
       },
     } as unknown as Connection;
     const retries = 3;
+    const journal = new ReplayJournal(null);
     const result = await verifyEvidenceBundle(rpcDownConn, "devnet", bundle, {
       ...baseVerifyOpts(oracle),
+      journal,
       blockLookupRetries: retries,
     });
     assert.equal(
@@ -325,9 +327,64 @@ describe("evidence verifier — rejection matrix", () => {
       retries + 1,
       "genuine RPC failures keep the bounded retry policy (attempts = retries + 1)",
     );
+    assert.equal(result.outcome, "indeterminate", "top-level outcome must be indeterminate, not rejected");
+    assert.equal(result.ok, false);
+    assert.equal(journal.size, 0, "indeterminate verifications must not be journaled");
     const slotHashCheck = result.checks.find((c) => c.id === "ATTESTATION_SLOT_HASH")!;
     assert.equal(slotHashCheck.outcome, "indeterminate", "exhausted transient RPC failures stay indeterminate");
     assert.match(slotHashCheck.detail ?? "", /indeterminate, not stale/);
+  });
+
+  test("standalone resolver: transient RPC failure with blockLookupRetries=0 still returns indeterminate (not rejected)", async () => {
+    const { oracle } = await makeBundle();
+    const issuedSlot = NOW_SLOT - 100;
+    const { bundle } = await makeBundle({ issuedSlot, slotHash: mockBlockhash(issuedSlot), signer: oracle });
+    let sysvarFetches = 0;
+    const rpcDownConn = {
+      getSlot: async () => NOW_SLOT,
+      getAccountInfo: async (address: PublicKey) => {
+        if (address.equals(SYSVAR_SLOT_HASHES_PUBKEY)) {
+          sysvarFetches++;
+          throw new Error("mock: ECONNRESET");
+        }
+        return null;
+      },
+    } as unknown as Connection;
+    const journal = new ReplayJournal(null);
+    const result = await verifyEvidenceBundle(rpcDownConn, "devnet", bundle, {
+      ...baseVerifyOpts(oracle),
+      journal,
+      blockLookupRetries: 0,
+    });
+    assert.equal(sysvarFetches, 1);
+    assert.equal(result.outcome, "indeterminate");
+    assert.equal(result.firstFailure?.id, "ATTESTATION_SLOT_HASH");
+    assert.equal(journal.size, 0);
+  });
+
+  test("oracle mismatch combined with transient SlotHashes RPC outage returns indeterminate (not oracle-gated or rejected)", async () => {
+    const { oracle } = await makeBundle();
+    const otherOracle = await generateDisposableOracleSigner();
+    const issuedSlot = NOW_SLOT - 100;
+    const { bundle } = await makeBundle({ issuedSlot, slotHash: mockBlockhash(issuedSlot), signer: oracle });
+    const rpcDownConn = {
+      getSlot: async () => NOW_SLOT,
+      getAccountInfo: async (address: PublicKey) => {
+        if (address.equals(SYSVAR_SLOT_HASHES_PUBKEY)) {
+          throw new Error("mock: timeout");
+        }
+        return null;
+      },
+    } as unknown as Connection;
+    const journal = new ReplayJournal(null);
+    const result = await verifyEvidenceBundle(rpcDownConn, "devnet", bundle, {
+      ...baseVerifyOpts(otherOracle),
+      journal,
+      blockLookupRetries: 0,
+    });
+    assert.equal(result.outcome, "indeterminate");
+    assert.equal(result.firstFailure?.id, "ATTESTATION_SLOT_HASH");
+    assert.equal(journal.size, 0);
   });
 
   test("replayed evidence → rejected at ATTESTATION_REPLAY on second observation", async () => {

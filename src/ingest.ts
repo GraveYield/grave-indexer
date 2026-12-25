@@ -20,9 +20,9 @@
 //     from the current slot than the staleness policy allows.
 
 import type { DiscoveredPoolRecord } from "./discovery.js";
-import { provenanceAgeSlots, type Provenance } from "./provenance.js";
+import { provenanceAgeSlots, type Cluster, type EndpointKind, type Provenance } from "./provenance.js";
 
-export type IngestStatus = "new" | "duplicate-unchanged" | "changed" | "conflict";
+export type IngestStatus = "new" | "duplicate-unchanged" | "changed" | "conflict" | "stale-ignored";
 
 /** Serialized ledger entry (JSONL-safe — everything is strings/numbers). */
 export interface LedgerEntry {
@@ -42,12 +42,16 @@ export interface LedgerEntry {
   conflicted: boolean;
   /** True when the pool pair fails the 7019 WSOL-side guard. */
   unsupported: boolean;
+  /** Originating provenance metadata (optional for legacy JSONL rows). */
+  source?: string;
+  cluster?: Cluster;
+  endpointKind?: EndpointKind;
 }
 
 export interface IngestOutcome {
   status: IngestStatus;
   entry: LedgerEntry;
-  /** Previous fingerprint when status is "changed" or "conflict". */
+  /** Previous fingerprint when status is "changed", "conflict", or "stale-ignored". */
   previousFingerprint?: string;
 }
 
@@ -79,10 +83,11 @@ export class IngestLedger {
   }
 
   /**
-   * Ingest one batch of discovery records. Records whose provenance slot
-   * regresses behind the stored entry still ingest (history happens),
-   * but the conflict rule fires when two observations CLaim the same
-   * slot and disagree on bytes.
+   * Ingest one batch of discovery records. Rewound observations behind the
+   * stored `slotLowerBound` never overwrite newer state (`stale-ignored` on
+   * diverging bytes); same-slot byte divergence sets `conflicted = true`
+   * until a strictly later unambiguous observation (`slotLowerBound >
+   * existing.slotUpperBound`) supersedes it.
    */
   ingestBatch(records: DiscoveredPoolRecord[], nowMs: number): IngestResult {
     const outcomes: IngestOutcome[] = [];
@@ -91,6 +96,7 @@ export class IngestLedger {
       "duplicate-unchanged": 0,
       changed: 0,
       conflict: 0,
+      "stale-ignored": 0,
     };
 
     for (const record of records) {
@@ -121,9 +127,27 @@ export class IngestLedger {
         ingestCount: 1,
         conflicted: false,
         unsupported: record.wsolSide === null,
+        source: record.provenance.source,
+        cluster: record.provenance.cluster,
+        endpointKind: record.provenance.endpointKind,
       };
       this.entries.set(key, entry);
       return { status: "new", entry };
+    }
+
+    // Rewound observation behind the stored slotLowerBound: never overwrite
+    // newer state, never push fingerprint history, and never clear conflicts.
+    if (record.provenance.slotLowerBound < existing.slotLowerBound) {
+      existing.lastSeenAtMs = Math.max(existing.lastSeenAtMs, nowMs);
+      existing.ingestCount++;
+      if (record.raw.fingerprint === existing.fingerprint) {
+        return { status: "duplicate-unchanged", entry: existing };
+      }
+      return {
+        status: "stale-ignored",
+        entry: existing,
+        previousFingerprint: existing.fingerprint,
+      };
     }
 
     // Same slot, different bytes → RPC divergence about one slot. Fail closed.
@@ -132,7 +156,7 @@ export class IngestLedger {
       record.raw.fingerprint !== existing.fingerprint
     ) {
       existing.conflicted = true;
-      existing.lastSeenAtMs = nowMs;
+      existing.lastSeenAtMs = Math.max(existing.lastSeenAtMs, nowMs);
       existing.ingestCount++;
       return {
         status: "conflict",
@@ -141,17 +165,46 @@ export class IngestLedger {
       };
     }
 
+    const previousUpperBound = existing.slotUpperBound;
+    const hasValidExistingBracket = existing.slotUpperBound >= existing.slotLowerBound;
+    const hasValidIncomingBracket = record.provenance.slotUpperBound >= record.provenance.slotLowerBound;
+    const strictlyPostBracket =
+      hasValidExistingBracket &&
+      hasValidIncomingBracket &&
+      record.provenance.slotLowerBound > previousUpperBound;
+
     if (record.raw.fingerprint === existing.fingerprint) {
-      existing.lastSeenAtMs = nowMs;
+      existing.lastSeenAtMs = Math.max(existing.lastSeenAtMs, nowMs);
       existing.ingestCount++;
-      // A fresh unambiguous observation clears a past conflict.
-      if (existing.conflicted && record.provenance.slotLowerBound > existing.slotLowerBound) {
+      // A strictly post-bracket unambiguous observation clears a past conflict.
+      if (existing.conflicted && strictlyPostBracket) {
         existing.conflicted = false;
       }
-      existing.slotLowerBound = Math.max(existing.slotLowerBound, record.provenance.slotLowerBound);
-      existing.slotUpperBound = Math.max(existing.slotUpperBound, record.provenance.slotUpperBound);
-      existing.fetchedAtUnixMs = record.provenance.fetchedAtUnixMs;
+      // Guard slot/provenance updates so unbracketed observations (e.g.
+      // slotUpperBound === 0 from paginatedDiscovery) cannot invert the stored
+      // bracket, and a duplicate cannot launder a conflicted unbracketed entry.
+      if (hasValidIncomingBracket && !(existing.conflicted && !hasValidExistingBracket)) {
+        if (existing.source === undefined || record.provenance.slotUpperBound >= previousUpperBound) {
+          existing.source = record.provenance.source;
+          existing.cluster = record.provenance.cluster;
+          existing.endpointKind = record.provenance.endpointKind;
+        }
+        existing.slotLowerBound = Math.max(existing.slotLowerBound, record.provenance.slotLowerBound);
+        existing.slotUpperBound = Math.max(existing.slotUpperBound, record.provenance.slotUpperBound);
+        existing.fetchedAtUnixMs = Math.max(existing.fetchedAtUnixMs, record.provenance.fetchedAtUnixMs);
+      }
       return { status: "duplicate-unchanged", entry: existing };
+    }
+
+    // Different bytes at a later slot without a valid closing bracket: fail closed.
+    if (!hasValidIncomingBracket) {
+      existing.lastSeenAtMs = Math.max(existing.lastSeenAtMs, nowMs);
+      existing.ingestCount++;
+      return {
+        status: "stale-ignored",
+        entry: existing,
+        previousFingerprint: existing.fingerprint,
+      };
     }
 
     // Different bytes at a later slot → legitimate chain progression.
@@ -162,11 +215,18 @@ export class IngestLedger {
     existing.fingerprint = record.raw.fingerprint;
     existing.slotLowerBound = Math.max(existing.slotLowerBound, record.provenance.slotLowerBound);
     existing.slotUpperBound = Math.max(existing.slotUpperBound, record.provenance.slotUpperBound);
-    existing.fetchedAtUnixMs = record.provenance.fetchedAtUnixMs;
-    existing.lastSeenAtMs = nowMs;
+    existing.fetchedAtUnixMs = Math.max(existing.fetchedAtUnixMs, record.provenance.fetchedAtUnixMs);
+    existing.lastSeenAtMs = Math.max(existing.lastSeenAtMs, nowMs);
     existing.ingestCount++;
-    existing.conflicted = false;
+    if (existing.conflicted && strictlyPostBracket) {
+      existing.conflicted = false;
+    }
     existing.unsupported = record.wsolSide === null;
+    if (existing.source === undefined || record.provenance.slotUpperBound >= previousUpperBound) {
+      existing.source = record.provenance.source;
+      existing.cluster = record.provenance.cluster;
+      existing.endpointKind = record.provenance.endpointKind;
+    }
     const previousFingerprint = existing.fingerprintHistory[0];
     return previousFingerprint === undefined
       ? { status: "changed", entry: existing }
@@ -177,25 +237,25 @@ export class IngestLedger {
   staleEntries(currentSlot: number, maxAgeSlots: number): Array<{ entry: LedgerEntry; ageSlots: number }> {
     const stale: Array<{ entry: LedgerEntry; ageSlots: number }> = [];
     for (const entry of this.entries.values()) {
-      const ageSlots = Math.max(0, currentSlot - entry.slotUpperBound);
+      const ageSlots = provenanceAgeSlots(this.provenanceOf(entry), currentSlot);
       if (ageSlots > maxAgeSlots) stale.push({ entry, ageSlots });
     }
     return stale;
   }
 
-  /** Entries excluded from evidence issuance right now. */
+  /** Entries excluded from evidence issuance right now (O(N log N) via deterministic sort; avoids O(N^2) nested stale scan). */
   blockedEntries(currentSlot: number, maxAgeSlots: number): LedgerEntry[] {
     return this.list().filter(
-      (e) => e.conflicted || this.staleEntries(currentSlot, maxAgeSlots).some((s) => s.entry === e),
+      (e) => e.conflicted || provenanceAgeSlots(this.provenanceOf(e), currentSlot) > maxAgeSlots,
     );
   }
 
-  /** Provenance-shaped view of an entry. */
+  /** Provenance-shaped view of an entry (falls back for legacy JSONL rows). */
   provenanceOf(entry: LedgerEntry): Provenance {
     return {
-      source: "raydium-v4-gpa",
-      cluster: "mainnet-beta",
-      endpointKind: "public-rpc",
+      source: entry.source ?? "raydium-v4-gpa",
+      cluster: entry.cluster ?? "mainnet-beta",
+      endpointKind: entry.endpointKind ?? "public-rpc",
       slot: entry.slotUpperBound,
       fetchedAtUnixMs: entry.fetchedAtUnixMs,
       accountSha256: entry.fingerprint,

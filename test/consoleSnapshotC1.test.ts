@@ -222,9 +222,9 @@ class SnapshotRpc {
 }
 
 /** GraveScanner ProtocolConfig payload for the verification-cluster fake
- *  (full Anchor layout: discriminator + every field in order). */
+ *  (full Phase 1 Anchor layout: 252 bytes including timelockSeconds + reserved). */
 function protocolConfigBytes(): Uint8Array {
-  const out = new Uint8Array(8 + 32 + 32 + 8 + 8 + 2 + 8 + 8 + 8 + 8 + 1 + 32 + 32 + 1);
+  const out = new Uint8Array(8 + 32 + 32 + 8 + 8 + 2 + 8 + 8 + 8 + 8 + 1 + 32 + 32 + 1 + 8 + 56);
   const view = new DataView(out.buffer);
   out.set(AccountDisc.ProtocolConfig, 0);
   let at = 8;
@@ -249,6 +249,7 @@ function protocolConfigBytes(): Uint8Array {
   put32(synth(0xa3)); // activityOracle
   put32(synth(0xa4)); // launchPriceOracle
   out[at] = 0; at += 1; // bump
+  view.setBigInt64(at, 259_200n, true); at += 8; // timelockSeconds (72h)
   return out;
 }
 

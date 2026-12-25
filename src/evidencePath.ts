@@ -110,7 +110,7 @@ import {
   signLaunchPriceMessage,
   type OracleSigner,
 } from "./sign.js";
-import type { Cluster } from "./provenance.js";
+import type { Cluster, DestinationCluster } from "./provenance.js";
 
 export interface EvidencePathExpectation {
   result: "reject" | "accept";
@@ -143,7 +143,7 @@ export interface EvidencePathCaseReport {
 }
 
 export interface EvidencePathReport {
-  cluster: Cluster;
+  cluster: DestinationCluster;
   scannerProgramId: string;
   configuredActivityOracle: string | null;
   configuredLaunchPriceOracle: string | null;
@@ -301,7 +301,7 @@ function synthAddress(seed: number): PublicKey {
  */
 export async function runEvidencePathVerification(opts: {
   connection: Connection;
-  cluster: Cluster;
+  cluster: DestinationCluster;
   scannerProgramId: PublicKey;
   vaultProgramId: PublicKey;
   oracle?: OracleSigner;
@@ -392,7 +392,7 @@ export async function runEvidencePathVerification(opts: {
   } else {
     const { payer, funded } = await resolveFundedPayer(connection, {
       ...(opts.payer ? { payer: opts.payer } : {}),
-      allowFaucet: opts.allowFaucet === true,
+      allowFaucet: opts.allowFaucet === true && opts.cluster !== "mainnet-beta",
     });
     payerFunded = funded;
     payerAddress = payer.publicKey.toBase58();
@@ -409,7 +409,7 @@ export async function runEvidencePathVerification(opts: {
         skipped: true,
       });
     } else {
-      cases.push(...(await runProgramLevelCases({ connection, scannerProgramId, vaultProgramId, oracle, payer })));
+      cases.push(...(await runProgramLevelCases({ connection, cluster: opts.cluster, scannerProgramId, vaultProgramId, oracle, payer })));
     }
   }
 
@@ -480,7 +480,7 @@ export async function resolveFundedPayer(
 
 async function runVerifierLevelCases(ctx: {
   connection: Connection;
-  cluster: Cluster;
+  cluster: DestinationCluster;
   scannerProgramId: PublicKey;
   vaultProgramId: PublicKey;
   oracle: OracleSigner;
@@ -488,6 +488,7 @@ async function runVerifierLevelCases(ctx: {
   nowUnixSeconds: number;
 }): Promise<EvidencePathCaseReport[]> {
   const { connection, cluster, scannerProgramId, vaultProgramId, oracle, nowUnixSeconds } = ctx;
+  const derivationCluster: Cluster = cluster === "local-mainnet-fork" ? "mainnet-beta" : cluster;
   const reports: EvidencePathCaseReport[] = [];
   const journal = new ReplayJournal(null); // in-memory journal for the run
 
@@ -654,7 +655,7 @@ async function runVerifierLevelCases(ctx: {
       coinVault: synthAddress(0xd1).toBase58(),
       pcVault: synthAddress(0xe1).toBase58(),
     },
-    activity: { lastSwapUnixTs, lastSwapSlot: issuedSlot, lastSwapSignature: "", derivationCluster: cluster },
+    activity: { lastSwapUnixTs, lastSwapSlot: issuedSlot, lastSwapSignature: "", derivationCluster },
     issuance: { issuedSlot, slotHash, issuedAtUnixMs: Date.now() },
     signature: signAttestationMessage(
       oracle,
@@ -702,7 +703,9 @@ async function runVerifierLevelCases(ctx: {
       ...(firstFailure?.detail !== undefined ? { note: firstFailure.detail } : {}),
     };
     let pass: boolean;
-    if (expectation.failedCheck) {
+    if (result.outcome === "indeterminate") {
+      pass = false;
+    } else if (expectation.failedCheck) {
       pass = firstFailure?.id === expectation.failedCheck;
     } else if (expectation.failedCheckAny) {
       pass = firstFailure !== undefined && expectation.failedCheckAny.includes(firstFailure.id);
@@ -752,7 +755,7 @@ async function runVerifierLevelCases(ctx: {
   const futureTs = nowUnixSeconds + 3600;
   const futureBundle = buildEvidenceBundle({
     ...bundleToInput(canonical),
-    activity: { lastSwapUnixTs: futureTs, lastSwapSlot: issuedSlot, lastSwapSignature: "", derivationCluster: cluster },
+    activity: { lastSwapUnixTs: futureTs, lastSwapSlot: issuedSlot, lastSwapSignature: "", derivationCluster },
     issuance: { issuedSlot, slotHash, issuedAtUnixMs: Date.now() },
     signature: signAttestationMessage(
       oracle,
@@ -775,7 +778,7 @@ async function runVerifierLevelCases(ctx: {
   const staleSlot = Math.max(1, nowSlot - 10_000);
   const staleBundle = buildEvidenceBundle({
     ...bundleToInput(canonical),
-    activity: { lastSwapUnixTs, lastSwapSlot: staleSlot, lastSwapSignature: "", derivationCluster: cluster },
+    activity: { lastSwapUnixTs, lastSwapSlot: staleSlot, lastSwapSignature: "", derivationCluster },
     issuance: { issuedSlot: staleSlot, slotHash, issuedAtUnixMs: Date.now() },
     signature: signAttestationMessage(
       oracle,
@@ -796,7 +799,7 @@ async function runVerifierLevelCases(ctx: {
   const wrongHash = new Uint8Array(32).fill(0x5a);
   const mismatchBundle = buildEvidenceBundle({
     ...bundleToInput(canonical),
-    activity: { lastSwapUnixTs, lastSwapSlot: issuedSlot, lastSwapSignature: "", derivationCluster: cluster },
+    activity: { lastSwapUnixTs, lastSwapSlot: issuedSlot, lastSwapSignature: "", derivationCluster },
     issuance: { issuedSlot, slotHash: wrongHash, issuedAtUnixMs: Date.now() },
     signature: signAttestationMessage(
       oracle,
@@ -856,15 +859,16 @@ function bundleToInput(b: EvidenceBundle): BuildEvidenceBundleInput {
 
 async function runProgramLevelCases(ctx: {
   connection: Connection;
+  cluster: DestinationCluster;
   scannerProgramId: PublicKey;
   vaultProgramId: PublicKey;
   oracle: OracleSigner;
   payer: Keypair;
 }): Promise<EvidencePathCaseReport[]> {
-  const { connection, scannerProgramId, vaultProgramId, oracle, payer } = ctx;
+  const { connection, cluster, scannerProgramId, vaultProgramId, oracle, payer } = ctx;
   const client = new GraveYieldClient({
     connection,
-    cluster: "devnet",
+    cluster,
     graveScannerProgramId: scannerProgramId,
     graveVaultProgramId: vaultProgramId,
   });

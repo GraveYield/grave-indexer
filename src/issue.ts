@@ -10,6 +10,7 @@
 import { PublicKey } from "@solana/web3.js";
 import {
   buildAttestationMessage,
+  fetchRecentSlotHash,
   fetchSlotHash,
   scannerProtocolConfigPda,
 } from "@graveyield/sdk";
@@ -38,14 +39,27 @@ export async function issueEvidenceBundle(
         "(lastSwapUnixTs > 0 and a non-empty lastSwapSignature are required)",
     );
   }
-  const issuedSlot =
-    input.issuedSlot ?? Math.max(1, Number(await connection.getSlot("finalized")) - 4);
-  const slotHash = await fetchSlotHash(connection, issuedSlot);
-  if (!slotHash) {
-    throw new Error(
-      `could not resolve the slot hash for issued_slot ${issuedSlot} on the destination cluster — ` +
-        `evidence cannot be issued (on-chain analogue: AttestationStale 6029)`,
-    );
+  let issuedSlot: number;
+  let slotHash: Uint8Array | null;
+  if (input.issuedSlot !== undefined) {
+    issuedSlot = input.issuedSlot;
+    slotHash = await fetchSlotHash(connection, issuedSlot);
+    if (!slotHash) {
+      throw new Error(
+        `could not resolve the slot hash for issued_slot ${issuedSlot} on the destination cluster — ` +
+          `evidence cannot be issued (on-chain analogue: AttestationStale 6029)`,
+      );
+    }
+  } else {
+    const recent = await fetchRecentSlotHash(connection);
+    if (!recent) {
+      throw new Error(
+        "could not resolve a recent (slot, hash) entry from the canonical SlotHashes sysvar on the " +
+          "destination cluster — evidence cannot be issued (on-chain analogue: AttestationStale 6029)",
+      );
+    }
+    issuedSlot = recent.slot;
+    slotHash = recent.hash;
   }
   const ammProgramId = new PublicKey(input.ammProgramId);
   const poolAddress = new PublicKey(input.poolAddress);

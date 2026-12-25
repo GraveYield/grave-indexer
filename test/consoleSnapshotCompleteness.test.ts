@@ -47,12 +47,13 @@ import { buildAmmInfoSlice, synth } from "./fixtures.js";
 // ─── Seams ───────────────────────────────────────────────────────────
 
 function protocolConfigBytes(): Uint8Array {
-  // Exact layout from test/consoleSnapshotC1.test.ts (real Anchor shape):
+  // Exact layout (Phase 1 real Anchor shape, 252 bytes):
   // discriminator + authority + pendingAuthority + pendingAuthorityEta
   // + inactivitySeconds + priceCollapseBps(u16) + minTvlLamports
   // + anchorStalenessSeconds + lpBurnDustThreshold + certTtlSeconds
-  // + paused + activityOracle + launchPriceOracle + bump.
-  const out = new Uint8Array(8 + 32 + 32 + 8 + 8 + 2 + 8 + 8 + 8 + 8 + 1 + 32 + 32 + 1);
+  // + paused + activityOracle + launchPriceOracle + bump
+  // + timelockSeconds(i64) + reserved(56).
+  const out = new Uint8Array(8 + 32 + 32 + 8 + 8 + 2 + 8 + 8 + 8 + 8 + 1 + 32 + 32 + 1 + 8 + 56);
   const view = new DataView(out.buffer);
   out.set(AccountDisc.ProtocolConfig, 0);
   let at = 8;
@@ -77,6 +78,7 @@ function protocolConfigBytes(): Uint8Array {
   put32(synth(0xa3)); // activityOracle
   put32(synth(0xa4)); // launchPriceOracle
   out[at] = 0; at += 1; // bump
+  view.setBigInt64(at, 259_200n, true); at += 8; // timelockSeconds (72h)
   return out;
 }
 
