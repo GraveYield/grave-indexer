@@ -24,7 +24,11 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { Keypair, PublicKey } from "@solana/web3.js";
 import nacl from "tweetnacl";
-import { LAUNCH_PRICE_MSG_LEN } from "@graveyield/sdk";
+import {
+  LAUNCH_PRICE_MSG_LEN,
+  SNAPSHOT_ATTESTATION_DOMAIN,
+  SNAPSHOT_ATTESTATION_MSG_LEN,
+} from "@graveyield/sdk";
 
 import { parseOracleSeedFromEnv, parseOracleSeedFromFilePayload } from "./config.js";
 
@@ -125,6 +129,27 @@ export function signLaunchPriceMessage(signer: OracleSigner, message: Uint8Array
     throw new Error(
       `launch-price attestation message must be exactly ${LAUNCH_PRICE_MSG_LEN} bytes, got ${message.length}`,
     );
+  }
+  return nacl.sign.detached(message, signer.keypair.secretKey);
+}
+
+/**
+ * Sign the canonical 192-byte GY_SNAP1 LP-holder snapshot attestation
+ * message (`buildSnapshotAttestationMessage` output, P1.3 / DR-014).
+ * Fail-closed on both exact byte length (`SNAPSHOT_ATTESTATION_MSG_LEN`)
+ * and the 8-byte `"GY_SNAP1"` domain tag so C1/C2 or malformed payloads
+ * can never be signed by the snapshot oracle key.
+ */
+export function signSnapshotMessage(signer: OracleSigner, message: Uint8Array): Uint8Array {
+  if (message.length !== SNAPSHOT_ATTESTATION_MSG_LEN) {
+    throw new Error(
+      `snapshot attestation message must be exactly ${SNAPSHOT_ATTESTATION_MSG_LEN} bytes, got ${message.length}`,
+    );
+  }
+  for (let i = 0; i < SNAPSHOT_ATTESTATION_DOMAIN.length; i++) {
+    if (message[i] !== SNAPSHOT_ATTESTATION_DOMAIN[i]) {
+      throw new Error("snapshot attestation message domain tag mismatch (expected GY_SNAP1)");
+    }
   }
   return nacl.sign.detached(message, signer.keypair.secretKey);
 }

@@ -15,6 +15,8 @@ export * from "./health.js";
 export * from "./activityLive.js";
 export * from "./evidence.js";
 export * from "./sign.js";
+export * from "./oracleSignerBackend.js";
+export * from "./oracleService.js";
 export * from "./journal.js";
 export * from "./verify.js";
 export * from "./evidencePath.js";
