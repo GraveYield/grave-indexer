@@ -303,4 +303,61 @@ describe("HostedOracleService", () => {
       await srv.close();
     }
   });
+
+  test("rejects u64/u128 overflows as 400 INVALID_INPUT and does not poison /health", async () => {
+    const registry = await makeProductionRegistry();
+    const slotSource: OracleSlotHashSource = {
+      async getRecentSlotHash() {
+        return { slot: 500_000, hash: new Uint8Array(32).fill(0x77) };
+      },
+      async getCurrentSlot() {
+        return 500_000;
+      },
+    };
+    const svc = new HostedOracleService({ registry, slotSource });
+
+    // Prime health to ok
+    await svc.issueC1({
+      ammProgramId: AMM,
+      poolAddress: synth(0x40).toBase58(),
+      lastSwapUnixTs: 1_700_000_000,
+      lastSwapSignature: "sig-ok",
+    });
+
+    const u64Overflow = ((1n << 64n) + 5n).toString();
+    const u128Overflow = (1n << 128n).toString();
+
+    // 4 malformed requests (> default failureThreshold = 3) must NOT poison /health
+    for (let i = 0; i < 4; i++) {
+      await assert.rejects(
+        () =>
+          svc.issueSnapshot({
+            ammProgramId: AMM,
+            poolAddress: synth(0x40).toBase58(),
+            lpMint: synth(0x41).toBase58(),
+            lpSnapshotMerkleRootHex: "33".repeat(32),
+            lpTotalSupplyAtSnapshot: u64Overflow,
+            minLpBurnAmount: "100",
+          }),
+        (err: unknown) => err instanceof OracleServiceError && err.code === "INVALID_INPUT" && err.httpStatus === 400,
+      );
+    }
+
+    await assert.rejects(
+      () =>
+        svc.issueC2({
+          ammProgramId: AMM,
+          poolAddress: synth(0x40).toBase58(),
+          baseMint: synth(0x41).toBase58(),
+          quoteMint: synth(0x42).toBase58(),
+          firstSwapSlot: 100,
+          firstSwapUnixTs: 1_700_000_000,
+          launchPriceQ64x64: u128Overflow,
+        }),
+      (err: unknown) => err instanceof OracleServiceError && err.code === "INVALID_INPUT" && err.httpStatus === 400,
+    );
+
+    const report = await svc.healthReport();
+    assert.equal(report.status, "ok", "client 400 INVALID_INPUT errors must not degrade or fail /health");
+  });
 });

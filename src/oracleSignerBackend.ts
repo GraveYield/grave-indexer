@@ -367,7 +367,15 @@ export function createSolanaKeychainHttpTransport(
       "Solana Keychain endpoint must use HTTPS for non-loopback hosts",
     );
   }
-  const expectedPk = new PublicKey(opts.expectedPublicKey);
+  let expectedPk: PublicKey;
+  try {
+    expectedPk = new PublicKey(opts.expectedPublicKey);
+  } catch {
+    throw new OracleSignerBackendError(
+      "INVALID_CONFIGURATION",
+      "Solana Keychain expectedPublicKey is not a valid Solana public key",
+    );
+  }
   const timeoutMs = opts.timeoutMs ?? 5_000;
   const fetchFn = opts.fetchImpl ?? globalThis.fetch;
 
@@ -397,10 +405,14 @@ export function createSolanaKeychainHttpTransport(
           throw new Error(`HTTP_${res.status}`);
         }
         const body = (await res.json()) as { signatureBase64?: unknown; signatureHex?: unknown };
-        if (typeof body.signatureBase64 === "string" && body.signatureBase64.length > 0) {
+        if (
+          typeof body.signatureBase64 === "string" &&
+          /^[A-Za-z0-9+/]+={0,2}$/.test(body.signatureBase64) &&
+          body.signatureBase64.length % 4 === 0
+        ) {
           return Uint8Array.from(Buffer.from(body.signatureBase64, "base64"));
         }
-        if (typeof body.signatureHex === "string" && body.signatureHex.length === 128) {
+        if (typeof body.signatureHex === "string" && /^[0-9a-fA-F]{128}$/.test(body.signatureHex)) {
           return Uint8Array.from(Buffer.from(body.signatureHex, "hex"));
         }
         throw new Error("MALFORMED_KEYCHAIN_RESPONSE");

@@ -190,16 +190,32 @@ function parsePubkey(value: string, field: string): PublicKey {
   }
 }
 
-function parsePositiveBigInt(value: bigint | string, field: string): bigint {
-  try {
-    const parsed = typeof value === "bigint" ? value : BigInt(value);
-    if (parsed <= 0n) {
-      throw new Error("non-positive");
-    }
-    return parsed;
-  } catch {
-    throw new OracleServiceError("INVALID_INPUT", `${field} must be a positive integer`);
+const U64_MAX = (1n << 64n) - 1n;
+const U128_MAX = (1n << 128n) - 1n;
+
+function parsePositiveBigInt(value: bigint | string, field: string, max: bigint): bigint {
+  let parsed: bigint;
+  if (typeof value === "bigint") {
+    parsed = value;
+  } else if (typeof value === "string" && /^[0-9]+$/.test(value)) {
+    parsed = BigInt(value);
+  } else {
+    throw new OracleServiceError("INVALID_INPUT", `${field} must be a positive decimal integer`);
   }
+  if (parsed <= 0n || parsed > max) {
+    throw new OracleServiceError(
+      "INVALID_INPUT",
+      `${field} must be in range 1..=${max.toString()}`,
+    );
+  }
+  return parsed;
+}
+
+function recordInfrastructureFailure(health: HealthRegistry, err: unknown): void {
+  if (err instanceof OracleServiceError && err.code === "INVALID_INPUT") {
+    return;
+  }
+  health.recordFailure("evidence", err);
 }
 
 function parse32ByteHex(value: string, field: string): Uint8Array {
@@ -318,7 +334,7 @@ export class HostedOracleService {
         freshness: "fresh",
       };
     } catch (err) {
-      this.health.recordFailure("evidence", err);
+      recordInfrastructureFailure(this.health, err);
       throw err;
     }
   }
@@ -337,7 +353,7 @@ export class HostedOracleService {
       if (!Number.isSafeInteger(req.firstSwapUnixTs) || req.firstSwapUnixTs <= 0) {
         throw new OracleServiceError("INVALID_INPUT", "firstSwapUnixTs must be a positive integer");
       }
-      const launchPriceQ64x64 = parsePositiveBigInt(req.launchPriceQ64x64, "launchPriceQ64x64");
+      const launchPriceQ64x64 = parsePositiveBigInt(req.launchPriceQ64x64, "launchPriceQ64x64", U128_MAX);
       let issuedSlot: number;
       if (req.issuedSlot !== undefined) {
         if (!Number.isSafeInteger(req.issuedSlot) || req.issuedSlot <= 0) {
@@ -385,7 +401,7 @@ export class HostedOracleService {
         freshness: "immortal-historical",
       };
     } catch (err) {
-      this.health.recordFailure("evidence", err);
+      recordInfrastructureFailure(this.health, err);
       throw err;
     }
   }
@@ -404,8 +420,9 @@ export class HostedOracleService {
       const lpTotalSupplyAtSnapshot = parsePositiveBigInt(
         req.lpTotalSupplyAtSnapshot,
         "lpTotalSupplyAtSnapshot",
+        U64_MAX,
       );
-      const minLpBurnAmount = parsePositiveBigInt(req.minLpBurnAmount, "minLpBurnAmount");
+      const minLpBurnAmount = parsePositiveBigInt(req.minLpBurnAmount, "minLpBurnAmount", U64_MAX);
       if (minLpBurnAmount > lpTotalSupplyAtSnapshot) {
         throw new OracleServiceError(
           "INVALID_INPUT",
@@ -448,7 +465,7 @@ export class HostedOracleService {
         freshness: "fresh",
       };
     } catch (err) {
-      this.health.recordFailure("evidence", err);
+      recordInfrastructureFailure(this.health, err);
       throw err;
     }
   }
@@ -552,6 +569,9 @@ export function createHostedOracleHttpHandler(
   service: HostedOracleService,
   opts: HostedOracleHttpOptions = {},
 ): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
+  if (opts.bearerToken !== undefined && opts.bearerToken.trim().length === 0) {
+    throw new OracleServiceError("INVALID_INPUT", "bearerToken must be non-empty when configured");
+  }
   const maxBodyBytes = opts.maxBodyBytes ?? 16_384;
 
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -579,7 +599,7 @@ export function createHostedOracleHttpHandler(
           }
         }
         const body = (await readJsonBody(req, maxBodyBytes)) as Record<string, unknown>;
-        if (!body || typeof body !== "object") {
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
           throw new OracleServiceError("INVALID_INPUT", "request body must be a JSON object");
         }
         if (path === "/v1/attest/c1") {
