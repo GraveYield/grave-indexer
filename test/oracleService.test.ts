@@ -13,6 +13,7 @@ import nacl from "tweetnacl";
 import { parseSnapshotAttestationMessage } from "@graveyield/sdk";
 import { oracleSignerFromSeed, verifyAttestationSignature } from "../src/sign.js";
 import {
+  LocalFileOracleSignerBackend,
   SolanaKeychainSignerBackend,
   createOracleSignerRegistry,
   type SolanaKeychainSignerLike,
@@ -21,6 +22,7 @@ import {
   HostedOracleService,
   OracleServiceError,
   assessSlotFreshness,
+  createHostedOracleHttpHandler,
   startHostedOracleServer,
   type OracleSlotHashSource,
 } from "../src/oracleService.js";
@@ -359,5 +361,263 @@ describe("HostedOracleService", () => {
 
     const report = await svc.healthReport();
     assert.equal(report.status, "ok", "client 400 INVALID_INPUT errors must not degrade or fail /health");
+  });
+
+  test("ORAC-03: requires bearerToken in production custody mode and for non-loopback binds", async () => {
+    const prodRegistry = await makeProductionRegistry();
+    const slotSource: OracleSlotHashSource = {
+      async getRecentSlotHash() {
+        return { slot: 500_000, hash: new Uint8Array(32).fill(0x77) };
+      },
+      async getCurrentSlot() {
+        return 500_000;
+      },
+    };
+    const prodSvc = new HostedOracleService({ registry: prodRegistry, slotSource });
+
+    // Production mode without bearerToken must fail closed even on 127.0.0.1
+    assert.throws(
+      () => createHostedOracleHttpHandler(prodSvc, {}),
+      (err: unknown) => err instanceof OracleServiceError && err.code === "INVALID_INPUT",
+    );
+    await assert.rejects(
+      () => startHostedOracleServer(prodSvc, { host: "127.0.0.1", port: 0 }),
+      (err: unknown) => err instanceof OracleServiceError && err.code === "INVALID_INPUT",
+    );
+
+    // Development mode on non-loopback host without bearerToken must also fail closed
+    const s1 = await oracleSignerFromSeed(new Uint8Array(32).fill(0x91));
+    const s2 = await oracleSignerFromSeed(new Uint8Array(32).fill(0x92));
+    const s3 = await oracleSignerFromSeed(new Uint8Array(32).fill(0x93));
+    const devRegistry = createOracleSignerRegistry({
+      mode: "development",
+      activity: new LocalFileOracleSignerBackend("activity", s1),
+      launchPrice: new LocalFileOracleSignerBackend("launch-price", s2),
+      snapshot: new LocalFileOracleSignerBackend("snapshot", s3),
+    });
+    const devSvc = new HostedOracleService({ registry: devRegistry, slotSource });
+    await assert.rejects(
+      () => startHostedOracleServer(devSvc, { host: "0.0.0.0", port: 0 }),
+      (err: unknown) => err instanceof OracleServiceError && err.code === "INVALID_INPUT",
+    );
+  });
+
+  test("ORAC-04: enforces < 512-slot freshness on explicit issuedSlot and monotonic slot tracking", async () => {
+    const registry = await makeProductionRegistry();
+    const headSlot = 600_000;
+    const slotSource: OracleSlotHashSource = {
+      async getRecentSlotHash() {
+        return { slot: headSlot, hash: new Uint8Array(32).fill(0xaa) };
+      },
+      async getSlotHash(_slot: number) {
+        return new Uint8Array(32).fill(0xbb);
+      },
+      async getCurrentSlot() {
+        return headSlot;
+      },
+    };
+    const svc = new HostedOracleService({ registry, slotSource });
+
+    // Issue fresh C1 at headSlot (600_000)
+    const fresh = await svc.issueC1({
+      ammProgramId: AMM,
+      poolAddress: synth(0x50).toBase58(),
+      lastSwapUnixTs: 1_700_000_000,
+      lastSwapSignature: "sig-fresh",
+    });
+    assert.equal(fresh.issuedSlot, headSlot);
+    assert.equal(fresh.freshness, "fresh");
+
+    // Stale explicit issuedSlot (age 512 >= window) rejected as 400 INVALID_INPUT (no /health poison)
+    await assert.rejects(
+      () =>
+        svc.issueC1({
+          ammProgramId: AMM,
+          poolAddress: synth(0x50).toBase58(),
+          lastSwapUnixTs: 1_700_000_000,
+          lastSwapSignature: "sig-stale",
+          issuedSlot: headSlot - 512,
+        }),
+      (err: unknown) => err instanceof OracleServiceError && err.code === "INVALID_INPUT" && err.httpStatus === 400,
+    );
+
+    // Future explicit issuedSlot rejected as 400 INVALID_INPUT
+    await assert.rejects(
+      () =>
+        svc.issueSnapshot({
+          ammProgramId: AMM,
+          poolAddress: synth(0x50).toBase58(),
+          lpMint: synth(0x51).toBase58(),
+          lpSnapshotMerkleRootHex: "44".repeat(32),
+          lpTotalSupplyAtSnapshot: "1000",
+          minLpBurnAmount: "10",
+          issuedSlot: headSlot + 1,
+        }),
+      (err: unknown) => err instanceof OracleServiceError && err.code === "INVALID_INPUT" && err.httpStatus === 400,
+    );
+
+    // Valid older explicit slot (warn zone: age 400) returns freshness="warn" and does NOT regress lastC1IssuedSlot
+    const warnAtt = await svc.issueC1({
+      ammProgramId: AMM,
+      poolAddress: synth(0x50).toBase58(),
+      lastSwapUnixTs: 1_700_000_000,
+      lastSwapSignature: "sig-warn",
+      issuedSlot: headSlot - 400,
+    });
+    assert.equal(warnAtt.freshness, "warn");
+    const report = await svc.healthReport();
+    assert.equal(report.status, "ok");
+    assert.equal(report.freshness.lastC1IssuedSlot, headSlot);
+  });
+
+  test("ORAC-06/10: rejects PublicKey.default, duplicate C2 mints, firstSwapSlot > issuedSlot, and bad lastSwapSignature", async () => {
+    const registry = await makeProductionRegistry();
+    const slotSource: OracleSlotHashSource = {
+      async getRecentSlotHash() {
+        return { slot: 500_000, hash: new Uint8Array(32).fill(0x77) };
+      },
+      async getCurrentSlot() {
+        return 500_000;
+      },
+    };
+    const svc = new HostedOracleService({ registry, slotSource });
+
+    // PublicKey.default rejected
+    await assert.rejects(
+      () =>
+        svc.issueC1({
+          ammProgramId: PublicKey.default.toBase58(),
+          poolAddress: synth(0x60).toBase58(),
+          lastSwapUnixTs: 1_700_000_000,
+          lastSwapSignature: "sig-ok",
+        }),
+      (err: unknown) => err instanceof OracleServiceError && err.code === "INVALID_INPUT",
+    );
+
+    // Duplicate baseMint == quoteMint rejected
+    await assert.rejects(
+      () =>
+        svc.issueC2({
+          ammProgramId: AMM,
+          poolAddress: synth(0x60).toBase58(),
+          baseMint: synth(0x61).toBase58(),
+          quoteMint: synth(0x61).toBase58(),
+          firstSwapSlot: 100,
+          firstSwapUnixTs: 1_700_000_000,
+          launchPriceQ64x64: "1000",
+        }),
+      (err: unknown) => err instanceof OracleServiceError && err.code === "INVALID_INPUT",
+    );
+
+    // firstSwapSlot > issuedSlot rejected
+    await assert.rejects(
+      () =>
+        svc.issueC2({
+          ammProgramId: AMM,
+          poolAddress: synth(0x60).toBase58(),
+          baseMint: synth(0x61).toBase58(),
+          quoteMint: synth(0x62).toBase58(),
+          firstSwapSlot: 500_001,
+          firstSwapUnixTs: 1_700_000_000,
+          launchPriceQ64x64: "1000",
+          issuedSlot: 500_000,
+        }),
+      (err: unknown) => err instanceof OracleServiceError && err.code === "INVALID_INPUT",
+    );
+
+    // Embedded whitespace in lastSwapSignature rejected
+    await assert.rejects(
+      () =>
+        svc.issueC1({
+          ammProgramId: AMM,
+          poolAddress: synth(0x60).toBase58(),
+          lastSwapUnixTs: 1_700_000_000,
+          lastSwapSignature: "bad sig with spaces",
+        }),
+      (err: unknown) => err instanceof OracleServiceError && err.code === "INVALID_INPUT",
+    );
+  });
+
+  test("ORAC-07: HTTP server configures timeouts, rejects oversized payloads, and enforces concurrency cap", async () => {
+    const registry = await makeProductionRegistry();
+    let releaseSlow!: () => void;
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    const slotSource: OracleSlotHashSource = {
+      async getRecentSlotHash() {
+        await slowGate;
+        return { slot: 500_000, hash: new Uint8Array(32).fill(0x77) };
+      },
+      async getCurrentSlot() {
+        return 500_000;
+      },
+    };
+    const svc = new HostedOracleService({ registry, slotSource });
+    const token = "test-concurrency-token";
+    const srv = await startHostedOracleServer(svc, {
+      host: "127.0.0.1",
+      port: 0,
+      bearerToken: token,
+      maxBodyBytes: 256,
+      maxConcurrentRequests: 1,
+      headersTimeoutMs: 8_000,
+      requestTimeoutMs: 12_000,
+      keepAliveTimeoutMs: 4_000,
+    });
+
+    try {
+      assert.equal(srv.server.headersTimeout, 8_000);
+      assert.equal(srv.server.requestTimeout, 12_000);
+      assert.equal(srv.server.keepAliveTimeout, 4_000);
+
+      // Oversized payload rejected with 400 before reading full stream
+      const oversized = await fetch(`${srv.url}/v1/attest/c1`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ pad: "a".repeat(512) }),
+      });
+      assert.equal(oversized.status, 400);
+
+      // Concurrency cap: 1st request holds slot, 2nd concurrent request receives 503 OVERLOADED
+      const reqPayload = JSON.stringify({
+        ammProgramId: AMM,
+        poolAddress: synth(0x70).toBase58(),
+        lastSwapUnixTs: 1_700_000_000,
+        lastSwapSignature: "sig-conc",
+      });
+      const firstPromise = fetch(`${srv.url}/v1/attest/c1`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${token}`,
+        },
+        body: reqPayload,
+      });
+      // Give the first request a tick to enter the handler
+      await new Promise((r) => setTimeout(r, 30));
+      const second = await fetch(`${srv.url}/v1/attest/c1`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${token}`,
+        },
+        body: reqPayload,
+      });
+      assert.equal(second.status, 503);
+      assert.equal(second.headers.get("retry-after"), "1");
+      const secondBody = (await second.json()) as { error: string };
+      assert.equal(secondBody.error, "OVERLOADED");
+
+      releaseSlow();
+      const first = await firstPromise;
+      assert.equal(first.status, 200);
+    } finally {
+      releaseSlow();
+      await srv.close();
+    }
   });
 });

@@ -278,4 +278,101 @@ describe("SolanaKeychainSignerBackend & OracleSignerRegistry", () => {
       },
     );
   });
+
+  test("ORAC-01/02/06/10: HTTP Keychain transport sets redirect=error, caps response body <= 16 KiB, rejects PublicKey.default and bad config", async () => {
+    const signer = await oracleSignerFromSeed(new Uint8Array(32).fill(0x72));
+
+    // ORAC-06: reject PublicKey.default in SolanaKeychainSignerBackend and HTTP transport
+    assert.throws(
+      () =>
+        new SolanaKeychainSignerBackend({
+          domain: "snapshot",
+          keychainSigner: {
+            address: PublicKey.default.toBase58(),
+            async signBytes() {
+              return new Uint8Array(64);
+            },
+          },
+          keyRef: "keychain:default-pk",
+        }),
+      (err: unknown) => err instanceof OracleSignerBackendError && err.code === "INVALID_CONFIGURATION",
+    );
+    assert.throws(
+      () =>
+        createSolanaKeychainHttpTransport({
+          endpoint: "https://keychain.example.com/sign",
+          keyId: "k1",
+          expectedPublicKey: PublicKey.default.toBase58(),
+        }),
+      (err: unknown) => err instanceof OracleSignerBackendError && err.code === "INVALID_CONFIGURATION",
+    );
+
+    // ORAC-10: reject blank keyId and non-positive timeoutMs
+    assert.throws(
+      () =>
+        createSolanaKeychainHttpTransport({
+          endpoint: "https://keychain.example.com/sign",
+          keyId: "   ",
+          expectedPublicKey: signer.publicKey.toBase58(),
+        }),
+      (err: unknown) => err instanceof OracleSignerBackendError && err.code === "INVALID_CONFIGURATION",
+    );
+    assert.throws(
+      () =>
+        createSolanaKeychainHttpTransport({
+          endpoint: "https://keychain.example.com/sign",
+          keyId: "k1",
+          expectedPublicKey: signer.publicKey.toBase58(),
+          timeoutMs: 0,
+        }),
+      (err: unknown) => err instanceof OracleSignerBackendError && err.code === "INVALID_CONFIGURATION",
+    );
+
+    // ORAC-01: verify redirect: "error" is passed to fetchImpl
+    let seenRedirect: string | undefined;
+    const okTransport = createSolanaKeychainHttpTransport({
+      endpoint: "https://keychain.example.com/sign",
+      keyId: "k1",
+      expectedPublicKey: signer.publicKey.toBase58(),
+      fetchImpl: async (_input, init) => {
+        seenRedirect = init?.redirect;
+        const parsedBody = JSON.parse(String(init?.body ?? "{}")) as { messageBase64: string };
+        const msg = Uint8Array.from(Buffer.from(parsedBody.messageBase64, "base64"));
+        const sig = nacl.sign.detached(msg, signer.keypair.secretKey);
+        return new Response(JSON.stringify({ signatureBase64: Buffer.from(sig).toString("base64") }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+    const okBackend = new SolanaKeychainSignerBackend({
+      domain: "snapshot",
+      keychainSigner: okTransport,
+      keyRef: "keychain:https:ok",
+    });
+    const sig = await okBackend.signMessage(makeSnapshotMsg());
+    assert.equal(sig.length, 64);
+    assert.equal(seenRedirect, "error");
+
+    // ORAC-02: reject response body > 16 KiB (both via content-length and streaming)
+    const oversizedTransport = createSolanaKeychainHttpTransport({
+      endpoint: "https://keychain.example.com/sign",
+      keyId: "k1",
+      expectedPublicKey: signer.publicKey.toBase58(),
+      fetchImpl: async () =>
+        new Response("x".repeat(20_000), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    });
+    const oversizedBackend = new SolanaKeychainSignerBackend({
+      domain: "snapshot",
+      keychainSigner: oversizedTransport,
+      keyRef: "keychain:https:oversized",
+    });
+    await assert.rejects(
+      () => oversizedBackend.signMessage(makeSnapshotMsg()),
+      (err: unknown) => err instanceof OracleSignerBackendError && err.code === "SIGNER_UNAVAILABLE",
+    );
+  });
 });
