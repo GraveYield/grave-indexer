@@ -63,6 +63,12 @@ export async function issueEvidenceBundle(
   }
   const ammProgramId = new PublicKey(input.ammProgramId);
   const poolAddress = new PublicKey(input.poolAddress);
+  if (ammProgramId.equals(PublicKey.default)) {
+    throw new Error("ammProgramId must not be the default (all-zero) public key");
+  }
+  if (poolAddress.equals(PublicKey.default)) {
+    throw new Error("poolAddress must not be the default (all-zero) public key");
+  }
   const msg = buildAttestationMessage({
     ammProgramId,
     poolAddress,

@@ -183,11 +183,16 @@ function parsePubkey(value: string, field: string): PublicKey {
   if (typeof value !== "string" || value.trim().length === 0) {
     throw new OracleServiceError("INVALID_INPUT", `${field} is required`);
   }
+  let pk: PublicKey;
   try {
-    return new PublicKey(value.trim());
+    pk = new PublicKey(value.trim());
   } catch {
     throw new OracleServiceError("INVALID_INPUT", `${field} is not a valid Solana public key`);
   }
+  if (pk.equals(PublicKey.default)) {
+    throw new OracleServiceError("INVALID_INPUT", `${field} must not be the default (all-zero) public key`);
+  }
+  return pk;
 }
 
 const U64_MAX = (1n << 64n) - 1n;
@@ -243,13 +248,39 @@ export class HostedOracleService {
     health?: HealthRegistry;
     freshnessThresholds?: FreshnessThresholds;
   }) {
+    const thresholds = opts.freshnessThresholds ?? {};
+    const windowSlots = thresholds.windowSlots ?? C1_SLOTHASHES_WINDOW_SLOTS;
+    const warnSlots = thresholds.warnSlots ?? DEFAULT_FRESHNESS_WARN_SLOTS;
+    const criticalSlots = thresholds.criticalSlots ?? DEFAULT_FRESHNESS_CRITICAL_SLOTS;
+    if (
+      !Number.isSafeInteger(windowSlots) ||
+      windowSlots <= 0 ||
+      !Number.isSafeInteger(warnSlots) ||
+      warnSlots <= 0 ||
+      !Number.isSafeInteger(criticalSlots) ||
+      criticalSlots <= 0 ||
+      warnSlots > criticalSlots ||
+      criticalSlots > windowSlots
+    ) {
+      throw new OracleServiceError(
+        "INVALID_INPUT",
+        "freshnessThresholds must satisfy 0 < warnSlots <= criticalSlots <= windowSlots",
+      );
+    }
     this.registry = opts.registry;
     this.slotSource = opts.slotSource;
     this.health = opts.health ?? new HealthRegistry();
-    this.thresholds = opts.freshnessThresholds ?? {};
+    this.thresholds = thresholds;
   }
 
-  private async resolveSlotHash(requestedSlot?: number): Promise<{ slot: number; hash: Uint8Array }> {
+  /** Configured custody mode ("production" | "development"). */
+  get custodyMode(): OracleCustodyMode {
+    return this.registry.mode;
+  }
+
+  private async resolveSlotHash(
+    requestedSlot?: number,
+  ): Promise<{ slot: number; hash: Uint8Array; freshness: FreshnessLevel }> {
     try {
       if (requestedSlot !== undefined) {
         if (!Number.isSafeInteger(requestedSlot) || requestedSlot <= 0) {
@@ -261,6 +292,20 @@ export class HostedOracleService {
             "explicit issuedSlot lookup is not supported by this slot source",
           );
         }
+        const currentSlot = await this.slotSource.getCurrentSlot();
+        if (!Number.isSafeInteger(currentSlot) || currentSlot <= 0) {
+          throw new OracleServiceError(
+            "RPC_UNAVAILABLE",
+            "destination cluster current slot lookup returned invalid slot",
+          );
+        }
+        const assessment = assessSlotFreshness(requestedSlot, currentSlot, this.thresholds);
+        if (assessment.level === "expired") {
+          throw new OracleServiceError(
+            "INVALID_INPUT",
+            `explicit issuedSlot ${requestedSlot} is outside the active SlotHashes freshness window (currentSlot=${currentSlot})`,
+          );
+        }
         const hash = await this.slotSource.getSlotHash(requestedSlot);
         if (!hash || hash.length !== 32) {
           throw new OracleServiceError(
@@ -268,7 +313,7 @@ export class HostedOracleService {
             `could not resolve 32-byte SlotHashes entry for slot ${requestedSlot}`,
           );
         }
-        return { slot: requestedSlot, hash };
+        return { slot: requestedSlot, hash, freshness: assessment.level };
       }
       const recent = await this.slotSource.getRecentSlotHash();
       if (!recent || recent.hash.length !== 32 || !Number.isSafeInteger(recent.slot) || recent.slot <= 0) {
@@ -277,7 +322,7 @@ export class HostedOracleService {
           "could not resolve a recent SlotHashes entry on the destination cluster",
         );
       }
-      return recent;
+      return { slot: recent.slot, hash: recent.hash, freshness: "fresh" };
     } catch (err) {
       if (err instanceof OracleServiceError) throw err;
       throw new OracleServiceError("RPC_UNAVAILABLE", "destination cluster SlotHashes lookup failed");
@@ -290,18 +335,18 @@ export class HostedOracleService {
     try {
       const ammProgramId = parsePubkey(req.ammProgramId, "ammProgramId");
       const poolAddress = parsePubkey(req.poolAddress, "poolAddress");
+      const sigStr = typeof req.lastSwapSignature === "string" ? req.lastSwapSignature.trim() : "";
       if (
         !Number.isSafeInteger(req.lastSwapUnixTs) ||
         req.lastSwapUnixTs <= 0 ||
-        typeof req.lastSwapSignature !== "string" ||
-        req.lastSwapSignature.trim().length === 0
+        !/^[^\s\x00-\x1f\x7f]{1,128}$/.test(sigStr)
       ) {
         throw new OracleServiceError(
           "INVALID_INPUT",
-          "C1 attestation requires verified lastSwapUnixTs > 0 and non-empty lastSwapSignature",
+          "C1 attestation requires verified lastSwapUnixTs > 0 and a valid non-empty lastSwapSignature",
         );
       }
-      const { slot, hash } = await this.resolveSlotHash(req.issuedSlot);
+      const { slot, hash, freshness } = await this.resolveSlotHash(req.issuedSlot);
       const msg = buildAttestationMessage({
         ammProgramId,
         poolAddress,
@@ -320,7 +365,8 @@ export class HostedOracleService {
             : "activity oracle signer unavailable",
         );
       }
-      this.lastC1IssuedSlot = slot;
+      this.lastC1IssuedSlot =
+        this.lastC1IssuedSlot === null ? slot : Math.max(this.lastC1IssuedSlot, slot);
       this.health.recordSuccess("evidence", Date.now() - start);
       return {
         domain: "activity",
@@ -331,7 +377,7 @@ export class HostedOracleService {
         issuedSlot: slot,
         slotHashHex: Buffer.from(hash).toString("hex"),
         issuedAtUnixMs: Date.now(),
-        freshness: "fresh",
+        freshness,
       };
     } catch (err) {
       recordInfrastructureFailure(this.health, err);
@@ -347,6 +393,9 @@ export class HostedOracleService {
       const poolAddress = parsePubkey(req.poolAddress, "poolAddress");
       const baseMint = parsePubkey(req.baseMint, "baseMint");
       const quoteMint = parsePubkey(req.quoteMint, "quoteMint");
+      if (baseMint.equals(quoteMint)) {
+        throw new OracleServiceError("INVALID_INPUT", "baseMint and quoteMint must be distinct");
+      }
       if (!Number.isSafeInteger(req.firstSwapSlot) || req.firstSwapSlot <= 0) {
         throw new OracleServiceError("INVALID_INPUT", "firstSwapSlot must be a positive integer");
       }
@@ -366,6 +415,15 @@ export class HostedOracleService {
         } catch {
           throw new OracleServiceError("RPC_UNAVAILABLE", "destination cluster current slot lookup failed");
         }
+        if (!Number.isSafeInteger(issuedSlot) || issuedSlot <= 0) {
+          throw new OracleServiceError("RPC_UNAVAILABLE", "destination cluster current slot lookup returned invalid slot");
+        }
+      }
+      if (req.firstSwapSlot > issuedSlot) {
+        throw new OracleServiceError(
+          "INVALID_INPUT",
+          `firstSwapSlot (${req.firstSwapSlot}) cannot exceed issuedSlot (${issuedSlot})`,
+        );
       }
       const msg = buildLaunchPriceMessage({
         ammProgramId,
@@ -429,7 +487,7 @@ export class HostedOracleService {
           "minLpBurnAmount cannot exceed lpTotalSupplyAtSnapshot",
         );
       }
-      const { slot, hash } = await this.resolveSlotHash(req.issuedSlot);
+      const { slot, hash, freshness } = await this.resolveSlotHash(req.issuedSlot);
       const msg = buildSnapshotAttestationMessage({
         ammProgramId,
         poolAddress,
@@ -451,7 +509,8 @@ export class HostedOracleService {
             : "snapshot oracle signer unavailable",
         );
       }
-      this.lastSnapshotIssuedSlot = slot;
+      this.lastSnapshotIssuedSlot =
+        this.lastSnapshotIssuedSlot === null ? slot : Math.max(this.lastSnapshotIssuedSlot, slot);
       this.health.recordSuccess("evidence", Date.now() - start);
       return {
         domain: "snapshot",
@@ -462,7 +521,7 @@ export class HostedOracleService {
         issuedSlot: slot,
         slotHashHex: Buffer.from(hash).toString("hex"),
         issuedAtUnixMs: Date.now(),
-        freshness: "fresh",
+        freshness,
       };
     } catch (err) {
       recordInfrastructureFailure(this.health, err);
@@ -523,10 +582,28 @@ export class HostedOracleService {
 }
 
 export interface HostedOracleHttpOptions {
-  /** Optional bearer token required on POST /v1/attest/* endpoints. */
+  /** Bearer token required on POST /v1/attest/* endpoints (mandatory in production mode or non-loopback binds). */
   bearerToken?: string;
   /** Maximum JSON request body size in bytes (default 16 KiB). */
   maxBodyBytes?: number;
+  /** Maximum concurrent POST /v1/attest/* requests allowed in flight (default 32). */
+  maxConcurrentRequests?: number;
+  /** Node HTTP server headersTimeout in ms (default 10_000). */
+  headersTimeoutMs?: number;
+  /** Node HTTP server requestTimeout in ms (default 15_000). */
+  requestTimeoutMs?: number;
+  /** Node HTTP server keepAliveTimeout in ms (default 5_000). */
+  keepAliveTimeoutMs?: number;
+}
+
+function isLoopbackBindHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase();
+  return (
+    normalized === "127.0.0.1" ||
+    normalized === "localhost" ||
+    normalized === "::1" ||
+    normalized === "[::1]"
+  );
 }
 
 function constantTimeTokenEquals(actual: string, expected: string): boolean {
@@ -536,17 +613,37 @@ function constantTimeTokenEquals(actual: string, expected: string): boolean {
   return timingSafeEqual(a, b);
 }
 
-function sendJson(res: ServerResponse, statusCode: number, payload: unknown): void {
+function sendJson(
+  res: ServerResponse,
+  statusCode: number,
+  payload: unknown,
+  extraHeaders?: Record<string, string>,
+): void {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
     "content-length": Buffer.byteLength(body),
+    ...extraHeaders,
   });
   res.end(body);
 }
 
 async function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<unknown> {
+  const contentLengthHeader = req.headers["content-length"];
+  if (contentLengthHeader !== undefined) {
+    const rawLen = (Array.isArray(contentLengthHeader) ? contentLengthHeader[0] : contentLengthHeader).trim();
+    if (!/^[0-9]+$/.test(rawLen)) {
+      throw new OracleServiceError("INVALID_INPUT", "invalid content-length header");
+    }
+    const declared = Number(rawLen);
+    if (!Number.isSafeInteger(declared) || declared < 0) {
+      throw new OracleServiceError("INVALID_INPUT", "invalid content-length header");
+    }
+    if (declared > maxBytes) {
+      throw new OracleServiceError("INVALID_INPUT", "request body too large");
+    }
+  }
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
@@ -572,7 +669,21 @@ export function createHostedOracleHttpHandler(
   if (opts.bearerToken !== undefined && opts.bearerToken.trim().length === 0) {
     throw new OracleServiceError("INVALID_INPUT", "bearerToken must be non-empty when configured");
   }
+  if (service.custodyMode === "production" && !opts.bearerToken) {
+    throw new OracleServiceError(
+      "INVALID_INPUT",
+      "bearerToken is required in production custody mode",
+    );
+  }
   const maxBodyBytes = opts.maxBodyBytes ?? 16_384;
+  if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes <= 0) {
+    throw new OracleServiceError("INVALID_INPUT", "maxBodyBytes must be a positive integer");
+  }
+  const maxConcurrentRequests = opts.maxConcurrentRequests ?? 32;
+  if (!Number.isSafeInteger(maxConcurrentRequests) || maxConcurrentRequests <= 0) {
+    throw new OracleServiceError("INVALID_INPUT", "maxConcurrentRequests must be a positive integer");
+  }
+  let inFlightAttestations = 0;
 
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const method = req.method ?? "GET";
@@ -598,23 +709,37 @@ export function createHostedOracleHttpHandler(
             return;
           }
         }
-        const body = (await readJsonBody(req, maxBodyBytes)) as Record<string, unknown>;
-        if (!body || typeof body !== "object" || Array.isArray(body)) {
-          throw new OracleServiceError("INVALID_INPUT", "request body must be a JSON object");
-        }
-        if (path === "/v1/attest/c1") {
-          const result = await service.issueC1(body as unknown as IssueC1Request);
-          sendJson(res, 200, result);
+        if (inFlightAttestations >= maxConcurrentRequests) {
+          sendJson(
+            res,
+            503,
+            { error: "OVERLOADED", message: "too many concurrent attestation requests" },
+            { "retry-after": "1" },
+          );
           return;
         }
-        if (path === "/v1/attest/c2") {
-          const result = await service.issueC2(body as unknown as IssueC2Request);
+        inFlightAttestations += 1;
+        try {
+          const body = (await readJsonBody(req, maxBodyBytes)) as Record<string, unknown>;
+          if (!body || typeof body !== "object" || Array.isArray(body)) {
+            throw new OracleServiceError("INVALID_INPUT", "request body must be a JSON object");
+          }
+          if (path === "/v1/attest/c1") {
+            const result = await service.issueC1(body as unknown as IssueC1Request);
+            sendJson(res, 200, result);
+            return;
+          }
+          if (path === "/v1/attest/c2") {
+            const result = await service.issueC2(body as unknown as IssueC2Request);
+            sendJson(res, 200, result);
+            return;
+          }
+          const result = await service.issueSnapshot(body as unknown as IssueSnapshotRequest);
           sendJson(res, 200, result);
           return;
+        } finally {
+          inFlightAttestations -= 1;
         }
-        const result = await service.issueSnapshot(body as unknown as IssueSnapshotRequest);
-        sendJson(res, 200, result);
-        return;
       }
 
       sendJson(res, 404, { error: "NOT_FOUND" });
@@ -635,19 +760,42 @@ export async function startHostedOracleServer(
 ): Promise<{ server: Server; url: string; close: () => Promise<void> }> {
   const host = opts.host ?? "127.0.0.1";
   const port = opts.port ?? 0;
+  if (!isLoopbackBindHost(host) && !opts.bearerToken) {
+    throw new OracleServiceError(
+      "INVALID_INPUT",
+      "bearerToken is required when binding to a non-loopback host",
+    );
+  }
+  const headersTimeoutMs = opts.headersTimeoutMs ?? 10_000;
+  const requestTimeoutMs = opts.requestTimeoutMs ?? 15_000;
+  const keepAliveTimeoutMs = opts.keepAliveTimeoutMs ?? 5_000;
+  if (
+    !Number.isSafeInteger(headersTimeoutMs) ||
+    headersTimeoutMs <= 0 ||
+    !Number.isSafeInteger(requestTimeoutMs) ||
+    requestTimeoutMs <= 0 ||
+    !Number.isSafeInteger(keepAliveTimeoutMs) ||
+    keepAliveTimeoutMs <= 0
+  ) {
+    throw new OracleServiceError("INVALID_INPUT", "HTTP server timeout options must be positive integers");
+  }
   const handler = createHostedOracleHttpHandler(service, opts);
   const server = createServer((req, res) => {
     void handler(req, res);
   });
+  server.headersTimeout = headersTimeoutMs;
+  server.requestTimeout = requestTimeoutMs;
+  server.keepAliveTimeout = keepAliveTimeoutMs;
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(port, host, () => resolve());
   });
   const addr = server.address();
   const actualPort = typeof addr === "object" && addr ? addr.port : port;
+  const urlHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
   return {
     server,
-    url: `http://${host}:${actualPort}`,
+    url: `http://${urlHost}:${actualPort}`,
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));

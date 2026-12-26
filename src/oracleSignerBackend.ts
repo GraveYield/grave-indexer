@@ -266,6 +266,12 @@ export class SolanaKeychainSignerBackend implements OracleSignerBackend {
         `Solana Keychain ${opts.domain} signer address is not a valid Solana public key`,
       );
     }
+    if (pk.equals(PublicKey.default)) {
+      throw new OracleSignerBackendError(
+        "INVALID_CONFIGURATION",
+        `Solana Keychain ${opts.domain} signer address must not be the default (all-zero) public key`,
+      );
+    }
     if (opts.expectedPublicKey !== undefined) {
       const expected =
         typeof opts.expectedPublicKey === "string"
@@ -340,8 +346,49 @@ export interface SolanaKeychainHttpTransportOptions {
   fetchImpl?: typeof fetch;
 }
 
+/** Maximum response body size accepted from a remote Solana Keychain gateway (16 KiB). */
+export const MAX_KEYCHAIN_RESPONSE_BYTES = 16_384;
+
 function isLoopbackHost(hostname: string): boolean {
   return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1" || hostname === "[::1]";
+}
+
+async function readBoundedResponseText(res: Response, maxBytes: number): Promise<string> {
+  const contentLengthHeader = res.headers?.get?.("content-length");
+  if (contentLengthHeader !== null && contentLengthHeader !== undefined) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error("KEYCHAIN_RESPONSE_TOO_LARGE");
+    }
+  }
+  if (res.body && typeof res.body.getReader === "function") {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw new Error("KEYCHAIN_RESPONSE_TOO_LARGE");
+          }
+          chunks.push(value);
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString("utf8");
+  }
+  const text = await res.text();
+  if (Buffer.byteLength(text, "utf8") > maxBytes) {
+    throw new Error("KEYCHAIN_RESPONSE_TOO_LARGE");
+  }
+  return text;
 }
 
 /**
@@ -352,6 +399,12 @@ function isLoopbackHost(hostname: string): boolean {
 export function createSolanaKeychainHttpTransport(
   opts: SolanaKeychainHttpTransportOptions,
 ): SolanaKeychainSignerLike {
+  if (typeof opts.keyId !== "string" || opts.keyId.trim().length === 0) {
+    throw new OracleSignerBackendError(
+      "INVALID_CONFIGURATION",
+      "Solana Keychain keyId must be a non-empty string",
+    );
+  }
   let parsed: URL;
   try {
     parsed = new URL(opts.endpoint);
@@ -376,7 +429,20 @@ export function createSolanaKeychainHttpTransport(
       "Solana Keychain expectedPublicKey is not a valid Solana public key",
     );
   }
+  if (expectedPk.equals(PublicKey.default)) {
+    throw new OracleSignerBackendError(
+      "INVALID_CONFIGURATION",
+      "Solana Keychain expectedPublicKey must not be the default (all-zero) public key",
+    );
+  }
   const timeoutMs = opts.timeoutMs ?? 5_000;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
+    throw new OracleSignerBackendError(
+      "INVALID_CONFIGURATION",
+      "Solana Keychain timeoutMs must be a positive integer",
+    );
+  }
+  const keyId = opts.keyId.trim();
   const fetchFn = opts.fetchImpl ?? globalThis.fetch;
 
   return {
@@ -396,15 +462,17 @@ export function createSolanaKeychainHttpTransport(
           method: "POST",
           headers,
           body: JSON.stringify({
-            keyId: opts.keyId,
+            keyId,
             messageBase64: Buffer.from(message).toString("base64"),
           }),
+          redirect: "error",
           signal: controller.signal,
         });
         if (!res.ok) {
           throw new Error(`HTTP_${res.status}`);
         }
-        const body = (await res.json()) as { signatureBase64?: unknown; signatureHex?: unknown };
+        const rawText = await readBoundedResponseText(res, MAX_KEYCHAIN_RESPONSE_BYTES);
+        const body = JSON.parse(rawText) as { signatureBase64?: unknown; signatureHex?: unknown };
         if (
           typeof body.signatureBase64 === "string" &&
           /^[A-Za-z0-9+/]+={0,2}$/.test(body.signatureBase64) &&
