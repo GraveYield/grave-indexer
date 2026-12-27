@@ -46,6 +46,22 @@ export const NS3_ACTIVITY_ORACLE = "2ZygwHNXUBm3ESuvzxqL8ywdqKo8pkkcS6XfXQoZqf8o
 /** NS-3 dedicated GraveScanner launch-price (C2) oracle signer — public key only. */
 export const NS3_LAUNCH_PRICE_ORACLE = "97JVKVd6E8Tmax8AciUNA4U92hwEQxN9MpeAessQBcee";
 
+/** Solana Testnet Scope A GraveScanner program ID (DR-018 / P4.5.3; docs/TESTNET.md). */
+export const TESTNET_SCANNER_PROGRAM_ID = new PublicKey(
+  "HdQCYsmsBunyhDjEadwREY9enkp8iLGETYpPgkT1DdcG",
+);
+
+/** Solana Testnet Scope A GraveVault program ID (DR-018 / P4.5.3; docs/TESTNET.md). */
+export const TESTNET_VAULT_PROGRAM_ID = new PublicKey(
+  "5hsG8qUiRv1hhYo9L9eLPXB1nH4MXpiHUjjASftqMH5o",
+);
+
+/** Solana Testnet Scope A governance authority (DR-018 TN-D-4; public key only). */
+export const TESTNET_GOVERNANCE_AUTHORITY = "8zFoYgqbjaPhg73H51dM9WJjromkSkrDdQsHMPZkRJzW";
+
+/** Canonical Solana Testnet public RPC endpoint (DR-018 TN-D-5). */
+export const TESTNET_RPC_URL = "https://api.testnet.solana.com";
+
 /**
  * SlotHashes holds ~512 entries; the on-chain freshness check fails once
  * issued_slot ages out. Evidence issuance must complete within this
@@ -114,11 +130,16 @@ export function loadPipelineConfig(): PipelineConfig {
     (process.env.DISCOVERY_CLUSTER ?? "mainnet-beta") === "devnet" ? "devnet" : "mainnet-beta";
   const destEnv = (process.env.DESTINATION_CLUSTER ?? "devnet").trim();
   let destinationCluster: DestinationCluster;
-  if (destEnv === "devnet" || destEnv === "mainnet-beta" || destEnv === "local-mainnet-fork") {
+  if (
+    destEnv === "devnet" ||
+    destEnv === "testnet" ||
+    destEnv === "mainnet-beta" ||
+    destEnv === "local-mainnet-fork"
+  ) {
     destinationCluster = destEnv;
   } else {
     throw new Error(
-      `Unsupported DESTINATION_CLUSTER "${destEnv}" — expected devnet, mainnet-beta, or local-mainnet-fork`,
+      `Unsupported DESTINATION_CLUSTER "${destEnv}" — expected devnet, testnet, mainnet-beta, or local-mainnet-fork`,
     );
   }
   const verificationRpcUrl =
@@ -126,7 +147,9 @@ export function loadPipelineConfig(): PipelineConfig {
     process.env.DEVNET_RPC_URL ??
     (destinationCluster === "local-mainnet-fork"
       ? "http://127.0.0.1:8899"
-      : "https://api.devnet.solana.com");
+      : destinationCluster === "testnet"
+        ? TESTNET_RPC_URL
+        : "https://api.devnet.solana.com");
   if (destinationCluster === "local-mainnet-fork") {
     let parsed: URL;
     try {
@@ -148,10 +171,14 @@ export function loadPipelineConfig(): PipelineConfig {
   }
   const scannerProgramId = process.env.SCANNER_PROGRAM_ID
     ? new PublicKey(process.env.SCANNER_PROGRAM_ID)
-    : DEVNET_SCANNER_PROGRAM_ID;
+    : destinationCluster === "testnet"
+      ? TESTNET_SCANNER_PROGRAM_ID
+      : DEVNET_SCANNER_PROGRAM_ID;
   const vaultProgramId = process.env.VAULT_PROGRAM_ID
     ? new PublicKey(process.env.VAULT_PROGRAM_ID)
-    : DEVNET_VAULT_PROGRAM_ID;
+    : destinationCluster === "testnet"
+      ? TESTNET_VAULT_PROGRAM_ID
+      : DEVNET_VAULT_PROGRAM_ID;
 
   const oracleKeyFile = process.env.ORACLE_KEY_FILE ?? null;
   const oracleKeyEnv = process.env.ACTIVITY_ORACLE_KEY ?? null;

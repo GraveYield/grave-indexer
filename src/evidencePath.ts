@@ -488,7 +488,8 @@ async function runVerifierLevelCases(ctx: {
   nowUnixSeconds: number;
 }): Promise<EvidencePathCaseReport[]> {
   const { connection, cluster, scannerProgramId, vaultProgramId, oracle, nowUnixSeconds } = ctx;
-  const derivationCluster: Cluster = cluster === "local-mainnet-fork" ? "mainnet-beta" : cluster;
+  const derivationCluster: Cluster =
+    cluster === "local-mainnet-fork" || cluster === "testnet" ? "mainnet-beta" : cluster;
   const reports: EvidencePathCaseReport[] = [];
   const journal = new ReplayJournal(null); // in-memory journal for the run
 
@@ -868,7 +869,7 @@ async function runProgramLevelCases(ctx: {
   const { connection, cluster, scannerProgramId, vaultProgramId, oracle, payer } = ctx;
   const client = new GraveYieldClient({
     connection,
-    cluster,
+    cluster: cluster === "testnet" ? "devnet" : cluster,
     graveScannerProgramId: scannerProgramId,
     graveVaultProgramId: vaultProgramId,
   });
