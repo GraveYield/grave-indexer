@@ -199,11 +199,12 @@ export function parseEvidenceBundle(raw: unknown): EvidenceBundle {
   }
   if (
     b.destination?.cluster !== "devnet" &&
+    b.destination?.cluster !== "testnet" &&
     b.destination?.cluster !== "mainnet-beta" &&
     b.destination?.cluster !== "local-mainnet-fork"
   ) {
     throw new MalformedEvidenceError(
-      "destination.cluster must be devnet, mainnet-beta, or local-mainnet-fork",
+      "destination.cluster must be devnet, testnet, mainnet-beta, or local-mainnet-fork",
     );
   }
   mustBeBase58Pubkey("destination.scannerProgramId", b.destination.scannerProgramId);

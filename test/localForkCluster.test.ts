@@ -8,7 +8,14 @@ import { describe, it } from "node:test";
 import { Keypair, PublicKey, SYSVAR_SLOT_HASHES_PUBKEY, type Connection } from "@solana/web3.js";
 import { AccountDisc, scannerProtocolConfigPda, vaultProtocolConfigPda } from "@graveyield/sdk";
 
-import { loadPipelineConfig, DEVNET_SCANNER_PROGRAM_ID, DEVNET_VAULT_PROGRAM_ID } from "../src/config.js";
+import {
+  loadPipelineConfig,
+  DEVNET_SCANNER_PROGRAM_ID,
+  DEVNET_VAULT_PROGRAM_ID,
+  TESTNET_SCANNER_PROGRAM_ID,
+  TESTNET_VAULT_PROGRAM_ID,
+  TESTNET_RPC_URL,
+} from "../src/config.js";
 import {
   buildEvidenceBundle,
   buildEvidenceMessage,
@@ -187,5 +194,39 @@ describe("M1 §7.8 local-mainnet-fork destination cluster support", () => {
     const verifierCases = report.cases.filter((c) => c.layer === "verifier-live");
     assert.ok(verifierCases.length >= 6);
     assert.ok(verifierCases.every((c) => c.pass && !c.skipped));
+  });
+});
+
+describe("DR-018 / P4.5.4 Solana Testnet destination cluster support", () => {
+  it("classifies api.testnet.solana.com as public-rpc and resolves Testnet Scope A defaults", () => {
+    assert.equal(endpointKindFor(TESTNET_RPC_URL), "public-rpc");
+    const prevDest = process.env.DESTINATION_CLUSTER;
+    const prevVer = process.env.VERIFICATION_RPC_URL;
+    const prevDev = process.env.DEVNET_RPC_URL;
+    const prevScan = process.env.SCANNER_PROGRAM_ID;
+    const prevVault = process.env.VAULT_PROGRAM_ID;
+    try {
+      process.env.DESTINATION_CLUSTER = "testnet";
+      delete process.env.VERIFICATION_RPC_URL;
+      delete process.env.DEVNET_RPC_URL;
+      delete process.env.SCANNER_PROGRAM_ID;
+      delete process.env.VAULT_PROGRAM_ID;
+      const cfg = loadPipelineConfig();
+      assert.equal(cfg.destinationCluster, "testnet");
+      assert.equal(cfg.verificationRpcUrl, TESTNET_RPC_URL);
+      assert.equal(cfg.scannerProgramId.toBase58(), TESTNET_SCANNER_PROGRAM_ID.toBase58());
+      assert.equal(cfg.vaultProgramId.toBase58(), TESTNET_VAULT_PROGRAM_ID.toBase58());
+    } finally {
+      if (prevDest === undefined) delete process.env.DESTINATION_CLUSTER;
+      else process.env.DESTINATION_CLUSTER = prevDest;
+      if (prevVer === undefined) delete process.env.VERIFICATION_RPC_URL;
+      else process.env.VERIFICATION_RPC_URL = prevVer;
+      if (prevDev === undefined) delete process.env.DEVNET_RPC_URL;
+      else process.env.DEVNET_RPC_URL = prevDev;
+      if (prevScan === undefined) delete process.env.SCANNER_PROGRAM_ID;
+      else process.env.SCANNER_PROGRAM_ID = prevScan;
+      if (prevVault === undefined) delete process.env.VAULT_PROGRAM_ID;
+      else process.env.VAULT_PROGRAM_ID = prevVault;
+    }
   });
 });
