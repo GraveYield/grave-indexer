@@ -20,7 +20,7 @@ import type { PublicKey } from "@solana/web3.js";
 export type Cluster = "devnet" | "mainnet-beta";
 
 /** Destination clusters that can receive issued C1 evidence bundles (M1 §7.8). */
-export type DestinationCluster = Cluster | "local-mainnet-fork";
+export type DestinationCluster = Cluster | "testnet" | "local-mainnet-fork";
 
 /** How the record reached us. URLs never appear in provenance. */
 export type EndpointKind = "public-rpc" | "private-rpc" | "local-fork-rpc";
@@ -58,6 +58,7 @@ export function accountFingerprint(address: PublicKey, data: Uint8Array): string
 const PUBLIC_RPC_HOSTNAMES = new Set([
   "api.mainnet-beta.solana.com",
   "api.devnet.solana.com",
+  "api.testnet.solana.com",
 ]);
 
 const LOOPBACK_RPC_HOSTNAMES = new Set([
