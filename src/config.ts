@@ -142,14 +142,22 @@ export function loadPipelineConfig(): PipelineConfig {
       `Unsupported DESTINATION_CLUSTER "${destEnv}" — expected devnet, testnet, mainnet-beta, or local-mainnet-fork`,
     );
   }
-  const verificationRpcUrl =
-    process.env.VERIFICATION_RPC_URL ??
-    process.env.DEVNET_RPC_URL ??
-    (destinationCluster === "local-mainnet-fork"
-      ? "http://127.0.0.1:8899"
-      : destinationCluster === "testnet"
-        ? TESTNET_RPC_URL
-        : "https://api.devnet.solana.com");
+  let verificationRpcUrl: string;
+  if (process.env.VERIFICATION_RPC_URL) {
+    verificationRpcUrl = process.env.VERIFICATION_RPC_URL;
+  } else if (destinationCluster === "mainnet-beta") {
+    throw new Error(
+      "DESTINATION_CLUSTER=mainnet-beta requires explicit VERIFICATION_RPC_URL (refusing devnet fallback)",
+    );
+  } else {
+    verificationRpcUrl =
+      process.env.DEVNET_RPC_URL ??
+      (destinationCluster === "local-mainnet-fork"
+        ? "http://127.0.0.1:8899"
+        : destinationCluster === "testnet"
+          ? TESTNET_RPC_URL
+          : "https://api.devnet.solana.com");
+  }
   if (destinationCluster === "local-mainnet-fork") {
     let parsed: URL;
     try {
@@ -168,6 +176,11 @@ export function loadPipelineConfig(): PipelineConfig {
         "local-mainnet-fork refuses non-loopback verification RPC URL — use http://127.0.0.1:<port>",
       );
     }
+  }
+  if (destinationCluster === "mainnet-beta" && (!process.env.SCANNER_PROGRAM_ID || !process.env.VAULT_PROGRAM_ID)) {
+    throw new Error(
+      "DESTINATION_CLUSTER=mainnet-beta requires explicit SCANNER_PROGRAM_ID and VAULT_PROGRAM_ID (refusing devnet fallback)",
+    );
   }
   const scannerProgramId = process.env.SCANNER_PROGRAM_ID
     ? new PublicKey(process.env.SCANNER_PROGRAM_ID)

@@ -273,18 +273,52 @@ export class IngestLedger {
     this.entries.set(entry.poolAddress, entry);
   }
 
-  /** Rebuild a ledger from JSONL (torn trailing line tolerated). */
+  /** Rebuild a ledger from JSONL (torn trailing line tolerated; interior corruption fails closed). */
   static fromJSONL(jsonl: string): IngestLedger {
     const ledger = new IngestLedger();
-    for (const line of jsonl.split("\n")) {
-      const trimmed = line.trim();
-      if (trimmed.length === 0) continue;
+    const lines = jsonl
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+    for (let i = 0; i < lines.length; i++) {
+      const trimmed = lines[i]!;
+      const isLast = i === lines.length - 1;
+      let parsed: unknown;
       try {
-        ledger.adopt(JSON.parse(trimmed) as LedgerEntry);
-      } catch {
-        // Torn trailing line (crash mid-append): tolerated by design.
+        parsed = JSON.parse(trimmed);
+      } catch (err) {
+        if (isLast) {
+          // Torn trailing line (crash mid-append): tolerated by design.
+          break;
+        }
+        throw new Error(
+          `IngestLedger.fromJSONL: corrupt interior JSON at line ${i + 1}: ${err instanceof Error ? err.message : String(err)}`,
+        );
       }
+      if (!isValidLedgerEntry(parsed)) {
+        if (isLast) break;
+        throw new Error(`IngestLedger.fromJSONL: malformed LedgerEntry at line ${i + 1}`);
+      }
+      ledger.adopt(parsed);
     }
     return ledger;
   }
+}
+
+function isValidLedgerEntry(value: unknown): value is LedgerEntry {
+  if (!value || typeof value !== "object") return false;
+  const e = value as Record<string, unknown>;
+  return (
+    typeof e.poolAddress === "string" &&
+    e.poolAddress.length > 0 &&
+    typeof e.ammProgramId === "string" &&
+    typeof e.fingerprint === "string" &&
+    Array.isArray(e.fingerprintHistory) &&
+    typeof e.slotLowerBound === "number" &&
+    Number.isFinite(e.slotLowerBound) &&
+    typeof e.slotUpperBound === "number" &&
+    Number.isFinite(e.slotUpperBound) &&
+    typeof e.conflicted === "boolean" &&
+    typeof e.unsupported === "boolean"
+  );
 }

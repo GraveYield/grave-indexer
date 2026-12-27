@@ -414,10 +414,17 @@ export function createSolanaKeychainHttpTransport(
       "Solana Keychain endpoint must be a valid URL",
     );
   }
-  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopbackHost(parsed.hostname))) {
+  const isLoopback = isLoopbackHost(parsed.hostname);
+  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopback)) {
     throw new OracleSignerBackendError(
       "INVALID_CONFIGURATION",
       "Solana Keychain endpoint must use HTTPS for non-loopback hosts",
+    );
+  }
+  if (!isLoopback && (typeof opts.authToken !== "string" || opts.authToken.trim().length === 0)) {
+    throw new OracleSignerBackendError(
+      "INVALID_CONFIGURATION",
+      "Solana Keychain non-loopback HTTPS endpoint requires a non-empty authToken",
     );
   }
   let expectedPk: PublicKey;

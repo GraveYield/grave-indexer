@@ -334,6 +334,7 @@ describe("SolanaKeychainSignerBackend & OracleSignerRegistry", () => {
       endpoint: "https://keychain.example.com/sign",
       keyId: "k1",
       expectedPublicKey: signer.publicKey.toBase58(),
+      authToken: "kc_test_token",
       fetchImpl: async (_input, init) => {
         seenRedirect = init?.redirect;
         const parsedBody = JSON.parse(String(init?.body ?? "{}")) as { messageBase64: string };
@@ -359,6 +360,7 @@ describe("SolanaKeychainSignerBackend & OracleSignerRegistry", () => {
       endpoint: "https://keychain.example.com/sign",
       keyId: "k1",
       expectedPublicKey: signer.publicKey.toBase58(),
+      authToken: "kc_test_token",
       fetchImpl: async () =>
         new Response("x".repeat(20_000), {
           status: 200,

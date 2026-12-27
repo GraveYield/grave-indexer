@@ -10,7 +10,7 @@
 //                   against the deployed devnet GraveScanner
 //   health        — print the latest health snapshot from the data dir
 
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, existsSync, openSync, fsyncSync, closeSync, renameSync } from "node:fs";
 import { execSync } from "node:child_process";
 import { join } from "node:path";
 import { Connection, PublicKey } from "@solana/web3.js";
@@ -160,7 +160,15 @@ export async function cmdDiscover(config: PipelineConfig): Promise<number> {
     const stale = prior.staleEntries(currentSlot, config.discoveryStalenessSlots);
     const blocked = prior.blockedEntries(currentSlot, config.discoveryStalenessSlots);
 
-    writeFileSync(ledgerPath, prior.toJSONL(), { encoding: "utf8" });
+    const tmpLedgerPath = `${ledgerPath}.tmp.${process.pid}.${Date.now()}`;
+    const fd = openSync(tmpLedgerPath, "w", 0o600);
+    try {
+      writeFileSync(fd, prior.toJSONL(), { encoding: "utf8" });
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmpLedgerPath, ledgerPath);
 
     const summary = {
       generatedAtUnixMs: Date.now(),
