@@ -455,6 +455,7 @@ export async function cmdCollect(
       const destCluster = config.destinationCluster ?? "devnet";
       const result = await verifyEvidenceBundle(devnetConn, destCluster, bundle, {
         journal: new ReplayJournal(null), // fresh journal: issuance record must not trip the replay guard here
+        expectedScannerProgramId: config.scannerProgramId,
       });
       health.recordSuccess("verifier", 0);
       health.recordSuccess("journal", 0);

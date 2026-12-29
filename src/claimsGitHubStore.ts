@@ -97,7 +97,10 @@ export class GitHubClaimsReleaseStore implements ClaimsReleaseStore {
   private readonly fetchImpl: typeof fetch;
 
   constructor(opts: GitHubStoreOptions) {
-    if (!/^[^/\s]+\/[^/\s]+$/.test(opts.repo)) {
+    if (
+      !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(opts.repo) ||
+      opts.repo.split("/").some((seg) => seg === "." || seg === "..")
+    ) {
       throw new GitHubStoreError("<init>", null, "repo must be owner/repo");
     }
     if (typeof opts.token !== "string" || opts.token.trim().length === 0) {
@@ -205,7 +208,7 @@ export class GitHubClaimsReleaseStore implements ClaimsReleaseStore {
   }
 
   private async releaseByTag(tag: string): Promise<Release> {
-    const rel = await this.apiJson<Release>(`/repos/${this.repo}/releases/tags/${tag}`);
+    const rel = await this.apiJson<Release>(`/repos/${this.repo}/releases/tags/${encodeURIComponent(tag)}`);
     if (typeof rel?.id !== "number" || !Array.isArray(rel.assets)) {
       throw new GitHubStoreError(`/repos/…/releases/tags/${tag}`, null, "unexpected release response shape");
     }
@@ -440,7 +443,7 @@ export class GitHubClaimsReleaseStore implements ClaimsReleaseStore {
   /** GET /git/tags/{sha}. */
   async fetchTagObject(tagObjectSha: string): Promise<{ message: string; commitSha: string }> {
     const tag = await this.apiJson<{ message?: unknown; object?: { sha?: unknown; type?: unknown } }>(
-      `/repos/${this.repo}/git/tags/${tagObjectSha}`,
+      `/repos/${this.repo}/git/tags/${encodeURIComponent(tagObjectSha)}`,
     );
     if (typeof tag.message !== "string" || tag.object?.type !== "commit" || typeof tag.object.sha !== "string") {
       throw new GitHubStoreError(`/git/tags/${tagObjectSha}`, null, "unexpected tag-object response shape");
@@ -450,7 +453,7 @@ export class GitHubClaimsReleaseStore implements ClaimsReleaseStore {
 
   /** GET the browser download URL of the versioned release asset. */
   async fetchAssetByTag(tag: string, name: string): Promise<Uint8Array> {
-    const url = `${this.assetsBase}/${this.repo}/releases/download/${tag}/${name}`;
+    const url = `${this.assetsBase}/${this.repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`;
     const res = await this.fetchImpl(url, {
       headers: { authorization: `Bearer ${this.token}`, accept: "application/octet-stream" },
       redirect: "follow",

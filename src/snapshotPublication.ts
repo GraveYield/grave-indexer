@@ -85,18 +85,28 @@ export const CHECKSUM_ASSET_NAME = "console-snapshot.sha256";
  * publication workflow and must never be relied on for production
  * distribution — an unrelated release can take the latest designation.
  */
+function assertValidRepoSlug(repository: string): string {
+  if (
+    !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository) ||
+    repository.split("/").some((seg) => seg === "." || seg === "..")
+  ) {
+    throw new Error("repository must be a valid owner/repo slug");
+  }
+  return repository;
+}
+
 export function stableSnapshotUrl(repository: string): string {
-  return `https://github.com/${repository}/releases/latest/download/${SNAPSHOT_ASSET_NAME}`;
+  return `https://github.com/${assertValidRepoSlug(repository)}/releases/latest/download/${SNAPSHOT_ASSET_NAME}`;
 }
 
 /** Stable URL for the provenance sidecar (same superseded latest-release mechanism). */
 export function stableProvenanceUrl(repository: string): string {
-  return `https://github.com/${repository}/releases/latest/download/${PROVENANCE_ASSET_NAME}`;
+  return `https://github.com/${assertValidRepoSlug(repository)}/releases/latest/download/${PROVENANCE_ASSET_NAME}`;
 }
 
 /** Stable URL for the SHA-256 checksum file (same superseded latest-release mechanism). */
 export function stableChecksumUrl(repository: string): string {
-  return `https://github.com/${repository}/releases/latest/download/${CHECKSUM_ASSET_NAME}`;
+  return `https://github.com/${assertValidRepoSlug(repository)}/releases/latest/download/${CHECKSUM_ASSET_NAME}`;
 }
 
 /**
@@ -104,7 +114,7 @@ export function stableChecksumUrl(repository: string): string {
  * release are never replaced once uploaded).
  */
 export function versionedAssetUrl(repository: string, tag: string, assetName: string): string {
-  return `https://github.com/${repository}/releases/download/${tag}/${assetName}`;
+  return `https://github.com/${assertValidRepoSlug(repository)}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(assetName)}`;
 }
 
 // ─── Dedicated stable reference (owner-selected architecture) ──────────────
@@ -119,12 +129,12 @@ export function versionedAssetUrl(repository: string, tag: string, assetName: st
  * READ-ONLY automatic token.
  */
 export function stableRefApiUrl(repository: string): string {
-  return `https://api.github.com/repos/${repository}/git/ref/tags/${STABLE_TAG}`;
+  return `https://api.github.com/repos/${assertValidRepoSlug(repository)}/git/ref/tags/${encodeURIComponent(STABLE_TAG)}`;
 }
 
 /** The annotated tag-object URL for a concrete stable-ref tag-object sha. */
 export function stableTagObjectApiUrl(repository: string, tagObjectSha: string): string {
-  return `https://api.github.com/repos/${repository}/git/tags/${tagObjectSha}`;
+  return `https://api.github.com/repos/${assertValidRepoSlug(repository)}/git/tags/${encodeURIComponent(tagObjectSha)}`;
 }
 
 /** Schema discriminator of the stable pointer carried in the tag-object message. */

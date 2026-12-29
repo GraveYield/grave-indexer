@@ -12,7 +12,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { PublicKey, SYSVAR_SLOT_HASHES_PUBKEY, type Connection } from "@solana/web3.js";
-import { SYSVAR_PROGRAM_ID } from "@graveyield/sdk";
+import { SYSVAR_PROGRAM_ID, scannerProtocolConfigPda } from "@graveyield/sdk";
 import {
   buildEvidenceBundle,
   buildEvidenceMessage,
@@ -97,7 +97,11 @@ async function makeBundle(spec: BundleSpec = {}) {
     slotHash,
   });
   const bundle = buildEvidenceBundle({
-    destination: { cluster: "devnet", scannerProgramId: SCANNER, protocolConfigPda: synth(0x01) },
+    destination: {
+      cluster: "devnet",
+      scannerProgramId: SCANNER,
+      protocolConfigPda: scannerProtocolConfigPda(SCANNER),
+    },
     poolIdentity: {
       ammProgramId: AMM.toBase58(),
       poolAddress: poolAddress.toBase58(),
@@ -418,5 +422,41 @@ describe("evidence verifier — rejection matrix", () => {
     const line = summarizeVerifyResult(result);
     assert.match(line, /outcome=verified/);
     assert.ok(!/secret|seed|private/i.test(line));
+  });
+
+  test("GY-HIGH-06: untrusted bundle scannerProgramId is rejected when expectedOracle is omitted", async () => {
+    const { bundle } = await makeBundle();
+    const spoofed = structuredClone(bundle);
+    const fakeScanner = synth(0xee);
+    spoofed.destination.scannerProgramId = fakeScanner.toBase58();
+    spoofed.destination.protocolConfigPda = scannerProtocolConfigPda(fakeScanner).toBase58();
+    const result = await verifyEvidenceBundle(mockConnection(), "devnet", spoofed, {
+      nowUnixSeconds: NOW_UNIX,
+      nowSlot: NOW_SLOT,
+    });
+    assert.equal(result.outcome, "rejected");
+    assert.equal(result.firstFailure?.id, "ATTESTATION_ORACLE");
+  });
+
+  test("GY-MED-14: cluster mismatch is rejected at ATTESTATION_BINDING", async () => {
+    const { oracle, bundle } = await makeBundle();
+    const wrongCluster = structuredClone(bundle);
+    wrongCluster.destination.cluster = "mainnet-beta";
+    const result = await verifyEvidenceBundle(mockConnection(), "devnet", wrongCluster, baseVerifyOpts(oracle));
+    assert.equal(result.outcome, "rejected");
+    assert.equal(result.firstFailure?.id, "ATTESTATION_BINDING");
+  });
+
+  test("GY-LOW-08: oracle-gated bundle is not appended to ReplayJournal", async () => {
+    const { oracle } = await makeBundle();
+    const other = await generateDisposableOracleSigner();
+    const { bundle } = await makeBundle({ signer: other });
+    const journal = new ReplayJournal(null);
+    const result = await verifyEvidenceBundle(mockConnection(), "devnet", bundle, {
+      ...baseVerifyOpts(oracle),
+      journal,
+    });
+    assert.equal(result.outcome, "oracle-gated");
+    assert.equal(journal.size, 0);
   });
 });

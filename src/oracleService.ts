@@ -309,8 +309,8 @@ export class HostedOracleService {
         const hash = await this.slotSource.getSlotHash(requestedSlot);
         if (!hash || hash.length !== 32) {
           throw new OracleServiceError(
-            "SLOTHASH_UNAVAILABLE",
-            `could not resolve 32-byte SlotHashes entry for slot ${requestedSlot}`,
+            "INVALID_INPUT",
+            `explicit issuedSlot ${requestedSlot} has no 32-byte SlotHashes entry (skipped or evicted)`,
           );
         }
         return { slot: requestedSlot, hash, freshness: assessment.level };
@@ -684,6 +684,45 @@ export function createHostedOracleHttpHandler(
     throw new OracleServiceError("INVALID_INPUT", "maxConcurrentRequests must be a positive integer");
   }
   let inFlightAttestations = 0;
+  let cachedHealth: { atMs: number; statusCode: number; body: Record<string, unknown> } | null = null;
+  let inFlightHealth: Promise<{ statusCode: number; body: Record<string, unknown> }> | null = null;
+
+  const getPublicHealth = async (): Promise<{ statusCode: number; body: Record<string, unknown> }> => {
+    const now = Date.now();
+    if (cachedHealth && now - cachedHealth.atMs < 2_000) {
+      return { statusCode: cachedHealth.statusCode, body: cachedHealth.body };
+    }
+    if (!inFlightHealth) {
+      inFlightHealth = service
+        .healthReport()
+        .then((report) => {
+          const publicPayload: Record<string, unknown> = {
+            status: report.status,
+            mode: report.mode,
+            downtimePolicy: report.downtimePolicy,
+            generatedAtUnixMs: report.generatedAtUnixMs,
+            signers: Object.fromEntries(
+              Object.entries(report.signers).map(([k, { keyRef: _ignored, ...rest }]) => [k, rest]),
+            ),
+            freshness: report.freshness,
+            health: {
+              ...report.health,
+              components: report.health.components.map(({ recentErrors: _ignored, ...rest }) => rest),
+            },
+          };
+          const out = {
+            statusCode: report.status === "failing" ? 503 : 200,
+            body: publicPayload,
+          };
+          cachedHealth = { atMs: Date.now(), ...out };
+          return out;
+        })
+        .finally(() => {
+          inFlightHealth = null;
+        });
+    }
+    return inFlightHealth;
+  };
 
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const method = req.method ?? "GET";
@@ -691,8 +730,8 @@ export function createHostedOracleHttpHandler(
 
     try {
       if (method === "GET" && path === "/health") {
-        const report = await service.healthReport();
-        sendJson(res, report.status === "failing" ? 503 : 200, report);
+        const { statusCode, body } = await getPublicHealth();
+        sendJson(res, statusCode, body);
         return;
       }
 

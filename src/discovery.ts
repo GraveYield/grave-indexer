@@ -36,7 +36,7 @@ import {
   type EndpointKind,
   type Provenance,
 } from "./provenance.js";
-import { rpcJsonRequest } from "./rpcTransport.js";
+import { rpcJsonRequest, sanitizeProviderText } from "./rpcTransport.js";
 
 /**
  * AmmInfo identity window: the SDK pins coin_vault@336, pc_vault@368,
@@ -191,6 +191,7 @@ export async function fetchProgramAccountsRaw(
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
+      redirect: "error",
     });
     if (!res.ok) {
       throw new Error(`getProgramAccounts HTTP ${res.status} from ${endpointKindFor(rpcEndpoint)} endpoint`);
@@ -209,7 +210,7 @@ export async function fetchProgramAccountsRaw(
     throw new Error("unexpected getProgramAccounts response shape (non-object body)");
   }
   if (parsed.error !== undefined && parsed.error !== null) {
-    throw new Error(`getProgramAccounts RPC error: ${JSON.stringify(parsed.error).slice(0, 200)}`);
+    throw new Error(`getProgramAccounts RPC error: ${sanitizeProviderText(JSON.stringify(parsed.error), rpcEndpoint)}`);
   }
   const value = Array.isArray(parsed.result) ? parsed.result : parsed.result?.value;
   if (!Array.isArray(value)) {
