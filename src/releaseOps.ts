@@ -139,6 +139,7 @@ export const defaultHttp: HttpImpl = (url, init) =>
   fetch(url, {
     redirect: "follow",
     headers: { accept: "application/vnd.github+json", ...(init?.headers ?? {}) },
+    signal: AbortSignal.timeout(30_000),
   });
 
 /**
@@ -160,7 +161,7 @@ export type FetchAssetImpl = (url: string) => Promise<Uint8Array>;
 async function fetchAssetWithHeaders(url: string, headers: Record<string, string>): Promise<Uint8Array> {
   let res: Response;
   try {
-    res = await fetch(url, { redirect: "follow", headers });
+    res = await fetch(url, { redirect: "follow", headers, signal: AbortSignal.timeout(30_000) });
   } catch (err) {
     throw new ReleaseOpsError("NETWORK", `asset fetch failed: ${String((err as Error).message ?? err)}`);
   }
@@ -205,6 +206,12 @@ export async function resolveLatestRelease(args: {
   http?: HttpImpl;
 }): Promise<LatestReleaseResolution> {
   const http = args.http ?? defaultHttp;
+  if (
+    !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(args.repository) ||
+    args.repository.split("/").some((seg) => seg === "." || seg === "..")
+  ) {
+    throw new ReleaseOpsError("UNEXPECTED_STATUS", "repository must be a valid owner/repo slug");
+  }
   const url = `https://api.github.com/repos/${args.repository}/releases/latest`;
   let res: MinimalHttpResponse;
   try {
@@ -280,9 +287,15 @@ interface ReleaseRecord {
  * also unreachable for unauthenticated requests.
  */
 async function fetchReleaseRecord(repository: string, byTag: string | null, http: HttpImpl): Promise<ReleaseRecord> {
+  if (
+    !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository) ||
+    repository.split("/").some((seg) => seg === "." || seg === "..")
+  ) {
+    throw new ReleaseOpsError("UNEXPECTED_STATUS", "repository must be a valid owner/repo slug");
+  }
   const url = byTag === null
     ? `https://api.github.com/repos/${repository}/releases/latest`
-    : `https://api.github.com/repos/${repository}/releases/tags/${byTag}`;
+    : `https://api.github.com/repos/${repository}/releases/tags/${encodeURIComponent(byTag)}`;
   let res: MinimalHttpResponse;
   try {
     res = await http(url);
@@ -330,13 +343,42 @@ async function fetchReleaseRecord(repository: string, byTag: string | null, http
  * header per the fetch spec; the signed URL requires none.
  */
 async function fetchAssetOctetStream(url: string, token: string): Promise<Uint8Array> {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new ReleaseOpsError("MALFORMED_RESPONSE", "asset URL is not a valid URL");
+  }
+  if (parsed.protocol !== "https:" || parsed.origin !== "https://api.github.com") {
+    throw new ReleaseOpsError(
+      "UNEXPECTED_STATUS",
+      `refusing to send authorization header to untrusted asset origin: ${parsed.origin}`,
+    );
+  }
   let res: Response;
   try {
-    res = await fetch(url, {
-      redirect: "follow",
+    res = await fetch(parsed.toString(), {
+      redirect: "manual",
       headers: { accept: "application/octet-stream", authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(30_000),
     });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get("location");
+      if (!loc) {
+        throw new ReleaseOpsError("UNEXPECTED_STATUS", `asset fetch redirect (${res.status}) missing location`, res.status);
+      }
+      const next = new URL(loc, parsed);
+      if (next.protocol !== "https:") {
+        throw new ReleaseOpsError("UNEXPECTED_STATUS", `refusing non-HTTPS asset redirect`, res.status);
+      }
+      res = await fetch(next.toString(), {
+        redirect: "follow",
+        headers: { accept: "application/octet-stream" },
+        signal: AbortSignal.timeout(30_000),
+      });
+    }
   } catch (err) {
+    if (err instanceof ReleaseOpsError) throw err;
     throw new ReleaseOpsError("NETWORK", `asset fetch failed: ${String((err as Error).message ?? err)}`);
   }
   if (res.status !== 200) {

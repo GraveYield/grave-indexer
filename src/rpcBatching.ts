@@ -25,7 +25,7 @@
 // must probe provider behavior before raising it (measured, not assumed).
 
 import { endpointKindFor, type EndpointKind } from "./provenance.js";
-import { rpcJsonRequest, type RpcTransportOptions } from "./rpcTransport.js";
+import { rpcJsonRequest, sanitizeProviderText, type RpcTransportOptions } from "./rpcTransport.js";
 
 /** Conservative local batch-size bound. Providers differ; do not raise
  *  without a live probe (documented in docs/OPTION2_FINDINGS.md). */
@@ -74,6 +74,7 @@ function rpcRequestBody(req: BatchRequest): { jsonrpc: "2.0"; id: number; method
 export function validateBatchResponses(
   requests: readonly BatchRequest[],
   rawResponses: unknown,
+  rpcUrl = "",
 ): BatchItemOutcome[] {
   if (!Array.isArray(rawResponses)) {
     const detail = "batch response is not a JSON array";
@@ -125,7 +126,7 @@ export function validateBatchResponses(
         ok: false,
         unresolved: true,
         reason: "item_rpc_error",
-        detail: `RPC error on id ${r.id}: ${JSON.stringify(obj.error).slice(0, 200)}`,
+        detail: `RPC error on id ${r.id}: ${sanitizeProviderText(JSON.stringify(obj.error), rpcUrl).slice(0, 200)}`,
         id: r.id,
       };
     }
@@ -209,7 +210,7 @@ export async function batchJsonRpc(
       id: r.id,
     }));
   }
-  return validateBatchResponses(requests, raw);
+  return validateBatchResponses(requests, raw, rpcUrl);
 }
 
 /**

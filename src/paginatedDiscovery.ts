@@ -48,7 +48,7 @@ import {
   type DiscoveredPoolRecord,
 } from "./discovery.js";
 import { accountFingerprint, endpointKindFor, type Cluster, type EndpointKind } from "./provenance.js";
-import { governed, rpcJsonRequest, type RpcTransportOptions } from "./rpcTransport.js";
+import { governed, rpcJsonRequest, sanitizeProviderText, type RpcTransportOptions } from "./rpcTransport.js";
 
 /** The paginated RPC method this adapter speaks. */
 export const GPA_V2_METHOD = "getProgramAccountsV2";
@@ -268,7 +268,7 @@ export async function probePaginationCapability(
   if (envelope.error !== undefined && envelope.error !== null) {
     return {
       supported: false,
-      detail: `${GPA_V2_METHOD} not usable on ${kind} endpoint — RPC error: ${JSON.stringify(envelope.error).slice(0, 160)}`,
+      detail: `${GPA_V2_METHOD} not usable on ${kind} endpoint — RPC error: ${sanitizeProviderText(JSON.stringify(envelope.error), rpcUrl).slice(0, 160)}`,
     };
   }
   const page = normalizeGpaV2Result(envelope.result);
@@ -328,7 +328,7 @@ async function fetchGpaV2Page(
     throw new Error(`${GPA_V2_METHOD} returned a non-object body`);
   }
   if (envelope.error !== undefined && envelope.error !== null) {
-    throw new Error(`${GPA_V2_METHOD} RPC error: ${JSON.stringify(envelope.error).slice(0, 200)}`);
+    throw new Error(`${GPA_V2_METHOD} RPC error: ${sanitizeProviderText(JSON.stringify(envelope.error), rpcUrl).slice(0, 200)}`);
   }
   const page = normalizeGpaV2Result(envelope.result);
   if (page === null) {

@@ -159,9 +159,10 @@ export function parseProducerRunId(text: string): number {
  * `.github/workflows/claims-snapshot.yml@refs/heads/main` or, for some
  * event/record shapes, `...@main`. Parsing is exact: exactly one file
  * part and one ref part, both non-empty; no substring or prefix
- * matching, and a bare file path WITHOUT the `@ref` suffix is rejected
- * (a fixture-shaped value without the ref must not pass — the ref IS part
- * of the trust decision). Returns null for any malformed value.
+ * matching. A bare file path without the `@ref` suffix returns
+ * `{ file, ref: null }` so callers that accept bare REST paths can still
+ * enforce `head_branch === "main"` independently. Returns null for any
+ * malformed value (empty file/ref or multiple `@` separators).
  */
 export function parseWorkflowRunPath(value: unknown): { file: string; ref: string | null } | null {
   if (typeof value !== "string" || value.length === 0) return null;

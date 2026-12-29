@@ -29,6 +29,7 @@ import { Connection, PublicKey } from "@solana/web3.js";
 import {
   fetchScannerProtocolConfig,
   fetchSlotHash,
+  RAYDIUM_V4_PROGRAM_ID,
   scannerProtocolConfigPda,
   SlotHashesAccountInvalidError,
 } from "@graveyield/sdk";
@@ -92,6 +93,10 @@ export interface VerifyOptions {
   nowSlot?: number;
   /** Expected configured oracle (skips the live ProtocolConfig fetch). */
   expectedOracle?: PublicKey;
+  /** Expected grave-scanner program ID; prevents untrusted bundle scannerProgramId substitution. */
+  expectedScannerProgramId?: PublicKey;
+  /** Optional AMM program ID allowlist (defaults to Raydium V4). */
+  allowedAmmProgramIds?: PublicKey[];
   /** Bounded retries for transient RPC failures when reading the
    *  SlotHashes sysvar (default 8). Name kept for API compatibility. */
   blockLookupRetries?: number;
@@ -267,12 +272,37 @@ export async function verifyEvidenceBundle(
   }
 
   // ---- 4. Signer authorization (6026) — live ProtocolConfig fetch
+  const CANONICAL_DEVNET_SCANNER = "EFJpKtWx5gDnc4Hh6GEEgPLUrPh377E4Nfic8jsJAQJL";
+  const expectedScannerProgramId =
+    opts.expectedScannerProgramId ??
+    (cluster === "devnet" ? new PublicKey(CANONICAL_DEVNET_SCANNER) : undefined);
+
   let configuredOracle: string | null = null;
   if (opts.expectedOracle) {
     configuredOracle = opts.expectedOracle.toBase58();
+  } else if (!expectedScannerProgramId) {
+    checks.push(
+      check(
+        "ATTESTATION_ORACLE",
+        false,
+        ON_CHAIN.ATTESTATION_ORACLE,
+        `expectedScannerProgramId is required for cluster=${cluster} when expectedOracle is omitted (refusing untrusted bundle scannerProgramId)`,
+      ),
+    );
+    return finish(checks, bundle, "rejected", verifiedAtUnixMs, cluster, null, checks.find((c) => !c.ok));
+  } else if (bundle.destination.scannerProgramId !== expectedScannerProgramId.toBase58()) {
+    checks.push(
+      check(
+        "ATTESTATION_ORACLE",
+        false,
+        ON_CHAIN.ATTESTATION_ORACLE,
+        `bundle scannerProgramId ${bundle.destination.scannerProgramId} ≠ expected ${expectedScannerProgramId.toBase58()}`,
+      ),
+    );
+    return finish(checks, bundle, "rejected", verifiedAtUnixMs, cluster, null, checks.find((c) => !c.ok));
   } else {
     try {
-      const pda = scannerProtocolConfigPda(new PublicKey(bundle.destination.scannerProgramId));
+      const pda = scannerProtocolConfigPda(expectedScannerProgramId);
       const cfg = await fetchScannerProtocolConfig(connection, pda);
       configuredOracle = cfg?.activityOracle.toBase58() ?? null;
     } catch (err) {
@@ -294,20 +324,35 @@ export async function verifyEvidenceBundle(
     ),
   );
 
-  // ---- 5. Binding echo (6027) — parse already recomputed the message;
-  //         the explicit check pins the two identity prefixes.
+  // ---- 5. Binding echo (6027) — cluster, derived PDA, AMM allowlist, and identity prefixes.
   const msgBytes = new Uint8Array(msg);
   const bytesEqual = (a: Uint8Array, b: Uint8Array): boolean => {
     if (a.length !== b.length) return false;
     for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
     return true;
   };
+  const allowedAmms = opts.allowedAmmProgramIds ?? [RAYDIUM_V4_PROGRAM_ID];
+  const ammAllowed = allowedAmms.some((id) => id.equals(ammProgramId));
+  const clusterOk = bundle.destination.cluster === cluster;
+  const expectedPda = expectedScannerProgramId
+    ? scannerProtocolConfigPda(expectedScannerProgramId)
+    : scannerProtocolConfigPda(new PublicKey(bundle.destination.scannerProgramId));
+  const pdaOk = bundle.destination.protocolConfigPda === expectedPda.toBase58();
   const bindingOk =
+    clusterOk &&
+    pdaOk &&
+    ammAllowed &&
     bytesEqual(msgBytes.slice(0, 32), ammProgramId.toBytes()) &&
     bytesEqual(msgBytes.slice(32, 64), poolAddress.toBytes());
-  // (recomputeBundleMessage guarantees this; keep the explicit check for the report)
+  const bindingDetail = !clusterOk
+    ? `cluster mismatch: bundle=${bundle.destination.cluster} expected=${cluster}`
+    : !pdaOk
+      ? `protocolConfigPda mismatch: bundle=${bundle.destination.protocolConfigPda} expected=${expectedPda.toBase58()}`
+      : !ammAllowed
+        ? `ammProgramId ${ammProgramId.toBase58()} is not in allowlist`
+        : `amm=${ammProgramId.toBase58()} pool=${poolAddress.toBase58()}`;
   checks.push(
-    check("ATTESTATION_BINDING", bindingOk, ON_CHAIN.ATTESTATION_BINDING, `amm=${ammProgramId.toBase58()} pool=${poolAddress.toBase58()}`),
+    check("ATTESTATION_BINDING", bindingOk, ON_CHAIN.ATTESTATION_BINDING, bindingDetail),
   );
 
   // ---- 6. Timestamp sanity (6028)
@@ -397,10 +442,10 @@ export async function verifyEvidenceBundle(
 
   // ---- Journal the observation so a re-verification of the SAME
   //      (msg, pool, issuedSlot) is caught as a replay. Only bundles that
-  //      cleared every structural check are recorded — structurally valid
-  //      evidence is exactly what an operator might act on, so its reuse
-  //      is what the operator-side guard must catch.
-  if (opts.journal && (outcome === "verified" || outcome === "oracle-gated")) {
+  //      passed oracle authorization as well as structural checks are
+  //      recorded, preventing unauthorized signers from pre-poisoning the
+  //      journal.
+  if (opts.journal && outcome === "verified") {
     opts.journal.append({
       msgSha256: ReplayJournal.msgHash(msgBytes),
       poolAddress: poolAddress.toBase58(),

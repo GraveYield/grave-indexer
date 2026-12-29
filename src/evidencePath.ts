@@ -673,6 +673,7 @@ async function runVerifierLevelCases(ctx: {
       ...(ctx.configuredActivityOracle !== null
         ? { expectedOracle: new PublicKey(ctx.configuredActivityOracle) }
         : {}),
+      expectedScannerProgramId: scannerProgramId,
       slotHashResolver: memoResolver,
     });
 

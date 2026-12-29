@@ -225,18 +225,38 @@ export function loadPipelineConfig(): PipelineConfig {
 export function parseOracleSeedFromFilePayload(payload: string): Uint8Array {
   const trimmed = payload.trim();
   if (trimmed.startsWith("[")) {
-    const arr = JSON.parse(trimmed) as unknown;
+    let arr: unknown;
+    try {
+      arr = JSON.parse(trimmed) as unknown;
+    } catch {
+      throw new Error("oracle key file payload is not valid JSON");
+    }
     if (!Array.isArray(arr) || (arr.length !== 32 && arr.length !== 64)) {
       throw new Error(
         `oracle key file must be a JSON array of 32 (seed) or 64 (secret) bytes, got ${Array.isArray(arr) ? arr.length : "non-array"}`,
       );
     }
+    for (const v of arr) {
+      if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > 255) {
+        throw new Error("oracle key file JSON array must contain byte integers 0..255");
+      }
+    }
     const bytes = Uint8Array.from(arr as number[]);
     return bytes.length === 64 ? bytes.slice(0, 32) : bytes;
   }
-  const obj = JSON.parse(trimmed) as { seed_base58?: string };
+  let obj: { seed_base58?: unknown };
+  try {
+    obj = JSON.parse(trimmed) as { seed_base58?: unknown };
+  } catch {
+    throw new Error("oracle key file payload is not valid JSON");
+  }
   if (typeof obj?.seed_base58 === "string") {
-    const decoded = bs58.decode(obj.seed_base58);
+    let decoded: Uint8Array;
+    try {
+      decoded = bs58.decode(obj.seed_base58);
+    } catch {
+      throw new Error("seed_base58 is not valid base58");
+    }
     if (decoded.length !== 32) {
       throw new Error(`seed_base58 must decode to 32 bytes, got ${decoded.length}`);
     }
@@ -247,7 +267,12 @@ export function parseOracleSeedFromFilePayload(payload: string): Uint8Array {
 
 /** Parse a base58 32-byte seed from the env-var form. Never log the input. */
 export function parseOracleSeedFromEnv(value: string): Uint8Array {
-  const decoded = bs58.decode(value.trim());
+  let decoded: Uint8Array;
+  try {
+    decoded = bs58.decode(value.trim());
+  } catch {
+    throw new Error("ACTIVITY_ORACLE_KEY is not valid base58");
+  }
   if (decoded.length !== 32) {
     throw new Error(`ACTIVITY_ORACLE_KEY must decode to 32 bytes (Ed25519 seed), got ${decoded.length}`);
   }

@@ -657,6 +657,7 @@ export async function rpcJsonRequest(
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
+        redirect: "error",
         // AbortSignal.timeout bounds THIS attempt; the overall deadline
         // bounds the whole loop. (Node >= 17.3)
         signal: AbortSignal.timeout(remaining),
